@@ -238,6 +238,19 @@ export function InspectorPanel() {
       <div className="flex-1 overflow-y-auto p-3 space-y-3 text-ui">
         {tab === 'traces' && (
           <div className="space-y-2">
+            {activeSessionId && (
+              <div className="flex items-center justify-between rounded-lg border border-line bg-canvas/70 px-2.5 py-2">
+                <span className="text-2xs text-fg-muted">离线时间轴复盘</span>
+                <a
+                  href={`/api/sessions/${activeSessionId}/replay.html`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-2xs font-medium text-accent-text hover:underline"
+                >
+                  打开回放报告 (HTML) →
+                </a>
+              </div>
+            )}
             {traces.length === 0 ? (
               <div className="py-12 text-center text-xs text-fg-muted">暂无追踪事件</div>
             ) : (

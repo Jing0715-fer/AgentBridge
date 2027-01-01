@@ -53,6 +53,9 @@ jobs:
       - name: Self-dogfood ROI & risk benchmark
         run: node scripts/dogfood-bench.mjs
 
+      - name: Provider Pareto benchmark
+        run: node scripts/bench-history.mjs
+
       - name: Check portable Playwright environment
         run: python scripts/check-playwright.py
 

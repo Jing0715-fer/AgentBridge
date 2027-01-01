@@ -27,7 +27,8 @@ import {
 } from '../security/policy.js';
 import { safeWebhookPost, validateOutboundUrl } from '../security/ssrf.js';
 import type { StoredAgent } from '../storage/db.js';
-import { buildEnhancedCollaborationMetrics } from '../telemetry/metrics-budget.js';
+import { buildEnhancedCollaborationMetrics, buildProviderParetoBenchmarks } from '../telemetry/metrics-budget.js';
+import { discoverRepoAgentBridgeConfig } from '../control-plane/workspace-profile.js';
 import { defaultPortLeaseAllocator } from '../orchestrator/port-lease.js';
 import { normalizeWorkspaceKey, nowIso, uid } from '../utils/ids.js';
 
@@ -728,6 +729,79 @@ export function createOpsRoutes(ctx: AppContext): Hono {
     const sessionId = c.req.param('id');
     const released = defaultPortLeaseAllocator.releaseSession(sessionId);
     return c.json({ ok: true, released });
+  });
+
+  // v3.5: Provider Pareto Frontier Benchmarks
+  app.get('/api/benchmarks/providers', (c) => {
+    return c.json(buildProviderParetoBenchmarks(ctx.store));
+  });
+
+  // v3.5: Workspace `.agentbridge.json` Auto-Discovery
+  app.get('/api/workspaces/discover', (c) => {
+    const rawDir = (c.req.query('repoDir') || '').trim();
+    if (!rawDir) return c.json({ error: '请提供 repoDir 参数' }, 400);
+    try {
+      const safeDir = resolveSafeWorkingDir(ctx.store.getConfig(), rawDir);
+      const profile = discoverRepoAgentBridgeConfig(safeDir);
+      return c.json(profile);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  // v3.5: Multi-Repo Sanitized Pitfall Auto-Sync
+  app.post('/api/pitfalls/sync-all', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      sourceWorkspaceDir?: string;
+      targetWorkspaceDirs?: string[];
+      minHitCount?: number;
+    };
+    const minHitCount = Math.max(1, Number(body.minHitCount || 1));
+    const sourceDir = (body.sourceWorkspaceDir || '').trim() || undefined;
+    const rawPitfalls = ctx.store.listPitfallEntries(sourceDir, 200).filter((p) => (p.hitCount || 1) >= minHitCount);
+
+    const registeredDirs = ctx.controlPlane.listWorkspaces().map((w) => w.repoDir);
+    const targets = Array.from(
+      new Set(
+        (Array.isArray(body.targetWorkspaceDirs) && body.targetWorkspaceDirs.length > 0
+          ? body.targetWorkspaceDirs
+          : registeredDirs
+        )
+          .map((d) => String(d || '').trim())
+          .filter((d) => d && (!sourceDir || normalizeWorkspaceKey(d) !== normalizeWorkspaceKey(sourceDir)))
+      )
+    );
+
+    const sanitizeText = (text: string): string => {
+      let out = text;
+      if (sourceDir) out = out.split(sourceDir).join('<WORKSPACE>');
+      return out
+        .replace(/[A-Za-z]:\\[^\s'"]+/g, '<PATH>')
+        .replace(/\/(?:Users|home|tmp|var|private|opt|root|mnt|srv|workspace)\/[^\s'"]+/g, '<PATH>');
+    };
+
+    let totalImported = 0;
+    for (const targetDir of targets) {
+      for (const p of rawPitfalls) {
+        ctx.store.upsertPitfallEntry({
+          workspaceDir: targetDir,
+          sessionId: null,
+          errorSignature: p.errorSignature,
+          command: p.command,
+          symptom: sanitizeText(p.symptom),
+          fixSummary: sanitizeText(p.fixSummary),
+          files: p.files.map((f) => f.replace(/\\/g, '/').split('/').slice(-3).join('/')),
+        });
+        totalImported++;
+      }
+    }
+
+    return c.json({
+      ok: true,
+      sourcePitfalls: rawPitfalls.length,
+      syncedWorkspaces: targets.length,
+      totalImported,
+    });
   });
 
   return app;

@@ -259,27 +259,37 @@ export function MonitorView() {
                       <thead className="bg-elevated/70">
                         <tr className="border-b border-line text-2xs uppercase tracking-wider text-fg-faint">
                           <th className="py-2 px-4 font-medium">Provider</th>
-                          <th className="py-2 px-3 font-medium">成功率</th>
+                          <th className="py-2 px-3 font-medium">成功率 / Pass@1</th>
                           <th className="py-2 px-3 font-medium">P50 / P95</th>
-                          <th className="py-2 px-3 font-medium">节省率</th>
-                          <th className="py-2 px-3 font-medium">Token</th>
+                          <th className="py-2 px-3 font-medium">单轮 Token</th>
+                          <th className="py-2 px-3 font-medium">总 Token</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-line font-mono text-xs tabular-nums">
                         {byProvider.map((row: any) => (
                           <tr key={row.providerId} className="hover:bg-hover/40 transition-colors">
-                            <td className="py-2 px-4 font-medium text-fg">{row.providerId}</td>
+                            <td className="py-2 px-4 font-medium text-fg">
+                              <span>{row.providerId}</span>
+                              {row.paretoOptimal && (
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-success/15 text-success text-2xs font-sans">
+                                  ★ Pareto
+                                </span>
+                              )}
+                            </td>
                             <td className="py-2 px-3">
                               <span className={row.successRate >= 85 ? 'text-success font-medium' : 'text-warning font-medium'}>
                                 {row.successRate}%
                               </span>
+                              {typeof row.passAt1Rate === 'number' && (
+                                <span className="ml-1 text-2xs text-fg-muted">({row.passAt1Rate}%)</span>
+                              )}
                             </td>
                             <td className="py-2 px-3 text-fg-2">
                               {row.p50LatencyMs
                                 ? `${(row.p50LatencyMs / 1000).toFixed(1)}s / ${(row.p95LatencyMs / 1000).toFixed(1)}s`
                                 : '-'}
                             </td>
-                            <td className="py-2 px-3 text-fg-2">{row.contextSavingPct}%</td>
+                            <td className="py-2 px-3 text-fg-2">{Number(row.avgTokensPerTurn || 0).toLocaleString()}</td>
                             <td className="py-2 px-3 text-accent-text">{Number(row.totalTokens || 0).toLocaleString()}</td>
                           </tr>
                         ))}

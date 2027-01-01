@@ -32,6 +32,9 @@ export interface ProviderMetricsRow {
   turns: number;
   failedTurns: number;
   successRate: number;
+  passAt1Rate: number | null;
+  avgTokensPerTurn: number;
+  paretoOptimal: boolean;
   p50LatencyMs: number;
   p95LatencyMs: number;
   contextSavingPct: number;
@@ -250,11 +253,21 @@ export function buildEnhancedCollaborationMetrics(store: AgentBridgeStore) {
     const totalFull = pTurns.reduce((a, t) => a + t.promptChars + t.contextSavedChars, 0);
     const totalTokens = pTurns.reduce((a, t) => a + t.estInputTokens + t.estOutputTokens, 0);
 
+    const verifiedTurns = pTurns.filter((t) => typeof t.verifyPassed === 'boolean');
+    const passAt1Rate =
+      verifiedTurns.length > 0
+        ? Math.round((verifiedTurns.filter((t) => t.verifyPassed).length / verifiedTurns.length) * 100)
+        : null;
+    const avgTokensPerTurn = turns > 0 ? Math.round(totalTokens / turns) : 0;
+
     return {
       providerId,
       turns,
       failedTurns,
       successRate: totalAttempts > 0 ? Math.round((turns / totalAttempts) * 100) : 100,
+      passAt1Rate,
+      avgTokensPerTurn,
+      paretoOptimal: false,
       p50LatencyMs: computePercentile(durations, 50),
       p95LatencyMs: computePercentile(durations, 95),
       contextSavingPct: totalFull > 0 ? Math.round((totalSaved / totalFull) * 100) : 0,
@@ -262,6 +275,22 @@ export function buildEnhancedCollaborationMetrics(store: AgentBridgeStore) {
       estimatedTurns: pTurns.filter((t) => t.estimated).length,
     };
   });
+
+  // Compute Pareto frontier: a provider is Pareto-optimal if no other active provider
+  // has BOTH strictly higher quality (passAt1Rate ?? successRate) AND lower-or-equal avgTokensPerTurn
+  // (or equal quality AND strictly lower avgTokensPerTurn).
+  const activeProviders = byProvider.filter((r) => r.turns > 0);
+  for (const candidate of activeProviders) {
+    const qA = candidate.passAt1Rate ?? candidate.successRate;
+    const cA = candidate.avgTokensPerTurn || Number.MAX_SAFE_INTEGER;
+    const dominated = activeProviders.some((other) => {
+      if (other.providerId === candidate.providerId) return false;
+      const qB = other.passAt1Rate ?? other.successRate;
+      const cB = other.avgTokensPerTurn || Number.MAX_SAFE_INTEGER;
+      return qB >= qA && cB <= cA && (qB > qA || cB < cA);
+    });
+    candidate.paretoOptimal = !dominated;
+  }
 
   // v3.2 Unit Repair Cost & Circuit-Breaker Benchmarks
   const deliveries = store.listDeliveryRecords({ limit: 500 });
@@ -360,5 +389,24 @@ export function buildEnhancedCollaborationMetrics(store: AgentBridgeStore) {
     comparisons,
     byPreset,
     byProvider,
+  };
+}
+
+export function buildProviderParetoBenchmarks(store: AgentBridgeStore) {
+  const metrics = buildEnhancedCollaborationMetrics(store);
+  const providers = [...metrics.byProvider].sort((a, b) => {
+    if (a.paretoOptimal !== b.paretoOptimal) return a.paretoOptimal ? -1 : 1;
+    return (b.passAt1Rate ?? b.successRate) - (a.passAt1Rate ?? a.successRate);
+  });
+  return {
+    generatedAt: new Date().toISOString(),
+    paretoFrontier: providers.filter((p) => p.paretoOptimal).map((p) => p.providerId),
+    providers,
+    summary: {
+      firstPassVerifyRate: metrics.summary.firstPassVerifyRate,
+      p50LatencyMs: metrics.summary.p50LatencyMs,
+      p95LatencyMs: metrics.summary.p95LatencyMs,
+      avgTokensPerGreenDelivery: metrics.summary.avgTokensPerGreenDelivery,
+    },
   };
 }

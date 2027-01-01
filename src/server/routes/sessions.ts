@@ -19,8 +19,10 @@ import { buildSessionBrief } from '../context/context-engine.js';
 import { buildPrDraftPayload, createDraftPrViaGh, formatPrFeedbackPrompt } from '../git/pr-bridge.js';
 import type { WorktreeMergeStrategy } from '../git/worktree-manager.js';
 import { buildAdrProposalContent, buildSessionDigest } from '../orchestrator/digest-adr.js';
+import { evaluateBlastRadius, type BlastRadiusPolicy } from '../orchestrator/blast-radius-guard.js';
 import { deriveQuickTitle } from '../orchestrator/orchestrator.js';
 import { startManagedPreviewServer, type ManagedPreviewHandle } from '../orchestrator/preview-server.js';
+import { buildSessionReplay, renderReplayHtml } from '../orchestrator/replay-builder.js';
 import {
   buildVisualVerifyMultimodalFeedback,
   executeVerificationCommand,
@@ -1014,6 +1016,51 @@ export function createSessionRoutes(ctx: AppContext): Hono {
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
+  });
+
+  // v3.5: Session Replay Timeline (JSON & zero-dependency offline HTML export)
+  app.get('/api/sessions/:id/replay', (c) => {
+    const report = buildSessionReplay(ctx.store, c.req.param('id'));
+    if (!report) return c.json({ error: 'Session not found' }, 404);
+    return c.json(report);
+  });
+
+  app.get('/api/sessions/:id/replay.html', (c) => {
+    const report = buildSessionReplay(ctx.store, c.req.param('id'));
+    if (!report) return c.text('Session not found', 404);
+    c.header('Content-Type', 'text/html; charset=utf-8');
+    return c.body(renderReplayHtml(report));
+  });
+
+  // v3.5: Pre-Commit Blast-Radius & Anti-Tampering Guard
+  app.post('/api/sessions/:id/blast-radius-check', async (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      changedFiles?: string[];
+      diffText?: string;
+      policy?: BlastRadiusPolicy;
+    };
+
+    let changedFiles = Array.isArray(body.changedFiles) ? body.changedFiles.map(String) : [];
+    let diffText = typeof body.diffText === 'string' ? body.diffText : '';
+
+    if (changedFiles.length === 0 && !diffText && sess.worktree) {
+      try {
+        const diff = await ctx.worktrees.getDiff(sess.id);
+        changedFiles = diff.files.map((f) => f.path);
+        diffText = diff.diffText || '';
+      } catch {
+        // fallback to empty diff if worktree not active
+      }
+    }
+
+    const evaluation = evaluateBlastRadius({
+      changedFiles,
+      diffText,
+      policy: body.policy,
+    });
+    return c.json(evaluation, evaluation.ok ? 200 : 422);
   });
 
   return app;

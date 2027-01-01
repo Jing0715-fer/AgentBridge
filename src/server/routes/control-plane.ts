@@ -7,6 +7,8 @@ import {
   TriggerKindSchema,
 } from '../../shared/schemas.js';
 import type { AppContext } from '../app-context.js';
+import { parseGitHubWebhookPayload, verifyGitHubWebhookSignature } from '../control-plane/github-webhook.js';
+import { nowIso, uid } from '../utils/ids.js';
 
 const RegisterWorkspaceSchema = z.object({
   name: z.string().min(1).max(80),
@@ -160,6 +162,75 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
       internal: Boolean(parsed.data.internal || internalHeader),
     });
     return c.json(result, result.triggered ? 201 : 200);
+  });
+
+  // v3.5: GitHub Webhook Inbound Bridge (HMAC-SHA256 verified)
+  app.post('/api/control-plane/github-webhook', async (c) => {
+    const rawBody = await c.req.text();
+    const secret = process.env.AGENT_BRIDGE_GITHUB_WEBHOOK_SECRET || ctx.auth.controlPlaneToken;
+    const sig = c.req.header('x-hub-signature-256');
+    if (!verifyGitHubWebhookSignature(rawBody, sig, secret)) {
+      return c.json({ error: 'GitHub Webhook HMAC-SHA256 签名校验失败' }, 401);
+    }
+
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(rawBody) as Record<string, unknown>;
+    } catch {
+      return c.json({ error: 'Webhook JSON 载荷无效' }, 400);
+    }
+
+    const eventType = c.req.header('x-github-event') || 'unknown';
+    const deliveryId = c.req.header('x-github-delivery') || uid('ghd');
+    const parsed = parseGitHubWebhookPayload(eventType, deliveryId, payload);
+
+    if (parsed.kind === 'ignored') {
+      return c.json({ ok: true, ignored: true, deliveryId, reason: parsed.reason });
+    }
+
+    if (parsed.kind === 'review_comment' && parsed.feedbackPrompt) {
+      const explicitSessionId = c.req.query('sessionId') || '';
+      const sessions = ctx.store.listSessions();
+      const target =
+        (explicitSessionId ? ctx.store.getSession(explicitSessionId) : null) ||
+        sessions.find((s) => s.worktree?.branchName && s.worktree.branchName === parsed.branchName) ||
+        null;
+      if (!target) {
+        return c.json({
+          ok: true,
+          matched: false,
+          deliveryId,
+          branchName: parsed.branchName,
+          reason: '未找到匹配该 PR 分支的活跃会话',
+        });
+      }
+      const msg = {
+        id: uid('msg'),
+        channelId: target.channelId,
+        threadId: target.id,
+        sessionId: target.id,
+        senderId: 'you',
+        content: parsed.feedbackPrompt,
+        mentions: target.participants.slice(0, 2),
+        replyTo: null,
+        hopCount: 0,
+        roundNumber: null,
+        sourceTransport: 'github_webhook',
+        payload: { deliveryId, prNumber: parsed.prNumber ?? null },
+        createdAt: nowIso(),
+        deliveries: [],
+      };
+      ctx.store.insertMessage(msg);
+      ctx.sse.broadcast('message_created', msg);
+      return c.json({ ok: true, matched: true, deliveryId, sessionId: target.id, messageId: msg.id }, 201);
+    }
+
+    if (parsed.kind === 'ci_failure' && parsed.controlPlaneEvent) {
+      const result = await ctx.controlPlane.ingestEvent(parsed.controlPlaneEvent);
+      return c.json({ ok: true, deliveryId, ...result }, result.triggered ? 201 : 200);
+    }
+
+    return c.json({ ok: true, ignored: true, deliveryId });
   });
 
   // Delivery Approval Queue (Desktop + /mobile)
