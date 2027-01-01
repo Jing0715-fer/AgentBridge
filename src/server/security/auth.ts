@@ -17,7 +17,7 @@ interface PairingCodeRecord {
 
 export class AuthService {
   public readonly masterToken: string;
-  public readonly controlPlaneToken: string;
+  private _controlPlaneToken: string;
   private readonly sessionSecret: Buffer;
   private readonly validSessions = new Map<string, { csrfToken: string; createdAt: number; remote: boolean }>();
   private readonly pairingCodes = new Map<string, PairingCodeRecord>();
@@ -29,8 +29,24 @@ export class AuthService {
     this.cpTokenFilePath = path.join(dataDir, '.control-plane-token');
     fs.mkdirSync(dataDir, { recursive: true });
     this.masterToken = this.loadOrCreateMasterToken(explicitToken);
-    this.controlPlaneToken = this.loadOrCreateControlPlaneToken();
+    this._controlPlaneToken = this.loadOrCreateControlPlaneToken();
     this.sessionSecret = crypto.createHash('sha256').update(`ab-session:${this.masterToken}`).digest();
+  }
+
+  public get controlPlaneToken(): string {
+    return this._controlPlaneToken;
+  }
+
+  public rotateControlPlaneToken(): { rotatedAt: string; tokenPrefix: string } {
+    const next = `abcp_${crypto.randomBytes(28).toString('hex')}`;
+    this._controlPlaneToken = next;
+    try {
+      fs.writeFileSync(this.cpTokenFilePath, `${next}\n`, { encoding: 'utf8', mode: 0o600 });
+    } catch {}
+    return {
+      rotatedAt: new Date().toISOString(),
+      tokenPrefix: `${next.slice(0, 11)}...`,
+    };
   }
 
   private loadOrCreateControlPlaneToken(): string {

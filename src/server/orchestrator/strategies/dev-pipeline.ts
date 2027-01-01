@@ -34,7 +34,11 @@ export class DevPipelineStrategy implements OrchestrationStrategy {
           ? '【阶段 2 · 编码落盘与补丁交付】请输出精准的 [PATCH-FILE] 或 [WRITE-FILE] 改动，若上一轮验证失败请针对报错根因修复。'
           : '【阶段 3 · 终局核验与收敛】请确认所有测试/类型检查通过并给出交付摘要，确认无误后在末尾输出 `[CONSENSUS]`。';
 
-    const prompt = `@${speaker} [研发流水线 · ${preset.badge} · 第 ${nextRound}/${session.maxRounds} 轮] 议题：「${topic}」\n${stageHint}${role ? `\n你的角色职责：${role}` : ''}\n仅在改动已落盘且验绿无误时输出 \`[CONSENSUS]\`。`;
+    const silentRule = session.silentContract
+      ? '\n【静默契约模式 (Silent Contract) 已启用】严禁寒暄、复述上下文或长篇架构散文；除结构化 [PATCH-FILE]/[WRITE-FILE] 补丁、验证命令、最多 3 行阻塞/根因说明及必要时的 `[CONSENSUS]` 外，禁止输出任何冗余文本。'
+      : '';
+
+    const prompt = `@${speaker} [研发流水线 · ${preset.badge} · 第 ${nextRound}/${session.maxRounds} 轮] 议题：「${topic}」\n${stageHint}${role ? `\n你的角色职责：${role}` : ''}${silentRule}\n仅在改动已落盘且验绿无误时输出 \`[CONSENSUS]\`。`;
 
     return {
       action: 'dispatch_single',

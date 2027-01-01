@@ -171,5 +171,37 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
     });
   });
 
+  // Control Plane Token Rotation (immediately invalidates prior abcp_ token)
+  app.post('/api/control-plane/token/rotate', (c) => {
+    const rotated = ctx.auth.rotateControlPlaneToken();
+    const tr = ctx.store.addTrace({
+      level: 'warn',
+      sessionId: null,
+      messageId: null,
+      senderId: 'security',
+      targetId: 'control_plane_token',
+      summary: `Control Plane 最小权限令牌已轮换 (${rotated.tokenPrefix})，旧凭证已立即失效`,
+    });
+    ctx.sse.broadcast('trace', tr);
+    return c.json({
+      ok: true,
+      ...rotated,
+      note: '旧凭证已立即失效，请对使用中的 Git Hook 重新执行 install-hook 以更新凭证',
+    });
+  });
+
+  // Orphan Worktree Scanner & Cleaner
+  app.post('/api/control-plane/worktrees/orphans', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { repoDir?: string; apply?: boolean };
+    const repoDir = String(body.repoDir || '').trim();
+    if (!repoDir) return c.json({ error: '请提供目标 Git 仓库路径 (repoDir)' }, 400);
+    try {
+      const result = await ctx.worktrees.pruneOrphanWorktrees(repoDir, { apply: Boolean(body.apply) });
+      return c.json(result);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
   return app;
 }

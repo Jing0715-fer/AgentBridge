@@ -60,7 +60,7 @@ export function MonitorView() {
         {metrics && summary && (
           <>
             {/* KPI Summary */}
-            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3">
               {[
                 { label: '会话总数 / 活跃', value: `${summary.totals.sessions} / ${summary.totals.activeSessions}` },
                 {
@@ -76,6 +76,18 @@ export function MonitorView() {
                   value: metrics.summary.p50LatencyMs
                     ? `${(metrics.summary.p50LatencyMs / 1000).toFixed(1)}s / ${(metrics.summary.p95LatencyMs / 1000).toFixed(1)}s`
                     : '-',
+                },
+                {
+                  label: '单次绿交均耗 Token',
+                  value:
+                    metrics.summary.avgTokensPerGreenDelivery !== null &&
+                    metrics.summary.avgTokensPerGreenDelivery !== undefined
+                      ? Number(metrics.summary.avgTokensPerGreenDelivery).toLocaleString()
+                      : '-',
+                },
+                {
+                  label: '自动熔断拦截',
+                  value: `${Number(metrics.summary.circuitBreakerIntercepts || 0)} 次`,
                 },
                 {
                   label: '累计估算 Token',

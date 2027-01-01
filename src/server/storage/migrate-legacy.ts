@@ -216,6 +216,7 @@ export function migrateLegacyDataIfNeeded(store: AgentBridgeStore): MigrationSum
             : 'balanced') as Session['debatePreset'],
           autoVerifyCmd: String(s.autoVerifyCmd || ''),
           requireVerifyBeforeConsensus: Boolean(s.requireVerifyBeforeConsensus),
+          silentContract: Boolean(s.silentContract),
           maxRounds: Math.min(30, Math.max(1, Number(s.maxRounds || 6))),
           currentRound: Math.max(0, Number(s.currentRound || 0)),
           cooldownSec: Math.min(120, Math.max(1, Number(s.cooldownSec || 3))),

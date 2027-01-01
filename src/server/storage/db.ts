@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   debate_preset TEXT NOT NULL,
   auto_verify_cmd TEXT NOT NULL,
   require_verify_before_consensus INTEGER NOT NULL,
+  silent_contract INTEGER NOT NULL DEFAULT 0,
   max_rounds INTEGER NOT NULL,
   current_round INTEGER NOT NULL,
   cooldown_sec INTEGER NOT NULL,
@@ -507,6 +508,9 @@ export class AgentBridgeStore {
     if (!existing.has('isolation_mode')) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN isolation_mode TEXT NOT NULL DEFAULT 'shared'");
     }
+    if (!existing.has('silent_contract')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN silent_contract INTEGER NOT NULL DEFAULT 0');
+    }
     if (!existing.has('worktree_json')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN worktree_json TEXT');
     }
@@ -875,6 +879,7 @@ export class AgentBridgeStore {
       debatePreset: (r.debate_preset as Session['debatePreset']) || 'balanced',
       autoVerifyCmd: String(r.auto_verify_cmd || ''),
       requireVerifyBeforeConsensus: Boolean(r.require_verify_before_consensus),
+      silentContract: Boolean(r.silent_contract),
       maxRounds: Number(r.max_rounds || 6),
       currentRound: Number(r.current_round || 0),
       cooldownSec: Number(r.cooldown_sec || 3),
@@ -923,14 +928,14 @@ export class AgentBridgeStore {
         `INSERT INTO sessions(
           id, title, auto_title, goal, workspace_dir, channel_id, participants_json,
           session_mode, gemini_model, gemini_mode, system_prompt, mode, execution_engine,
-          debate_preset, auto_verify_cmd, require_verify_before_consensus, max_rounds,
+          debate_preset, auto_verify_cmd, require_verify_before_consensus, silent_contract, max_rounds,
           current_round, cooldown_sec, status, current_speaker, turn_epoch, step_only,
           consecutive_errors, consensus_votes_json, consensus_scores_json,
           provider_threads_json, gemini_conversation_url, gemini_prompt_injected_at,
           agent_cursors_json, active_blind_batch_json, last_auto_verify_fingerprint,
           forked_from_session_id, forked_at_message_id, digest_json,
           isolation_mode, worktree_json, budget_policy_json, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           auto_title = excluded.auto_title,
@@ -947,6 +952,7 @@ export class AgentBridgeStore {
           debate_preset = excluded.debate_preset,
           auto_verify_cmd = excluded.auto_verify_cmd,
           require_verify_before_consensus = excluded.require_verify_before_consensus,
+          silent_contract = excluded.silent_contract,
           max_rounds = excluded.max_rounds,
           current_round = excluded.current_round,
           cooldown_sec = excluded.cooldown_sec,
@@ -988,6 +994,7 @@ export class AgentBridgeStore {
         s.debatePreset,
         s.autoVerifyCmd,
         s.requireVerifyBeforeConsensus ? 1 : 0,
+        s.silentContract ? 1 : 0,
         s.maxRounds,
         s.currentRound,
         s.cooldownSec,

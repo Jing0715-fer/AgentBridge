@@ -1,6 +1,6 @@
 {
   "name": "agent-bridge-hub",
-  "version": "3.1.1",
+  "version": "3.2.0-rc.1",
   "description": "Modern full-stack TypeScript multi-agent collaboration workbench & MCP hub bridging Gemini, Codex, WorkBuddy, Claude Code, and OpenAI-compatible agents safely.",
   "type": "module",
   "main": "server.js",
@@ -18,6 +18,7 @@
     "lint": "eslint src tests",
     "test": "node --import tsx --test tests/*.test.ts",
     "test:e2e": "node --import tsx --test tests/e2e/*.test.ts",
+    "test:e2e:browser": "python scripts/browser-smoke.py",
     "mcp:gemini": "node mcp-server.mjs --agent gemini",
     "mcp:codex": "node mcp-server.mjs --agent codex",
     "mcp:workbuddy": "node mcp-server.mjs --agent workbuddy",

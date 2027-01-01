@@ -634,4 +634,77 @@ export class WorktreeManager {
 
     return { session: sess, worktree: updatedWt };
   }
+
+  /**
+   * Scans `.agentbridge-worktrees/*` under a validated Git repository and identifies
+   * orphaned worktree directories that are no longer referenced by any active session.
+   * When `apply: true`, safely removes orphaned directories and runs `git worktree prune`.
+   */
+  async pruneOrphanWorktrees(
+    repoDir: string,
+    opts: { apply?: boolean } = {}
+  ): Promise<{
+    repoRoot: string;
+    worktreeRoot: string;
+    scanned: number;
+    orphans: Array<{ name: string; path: string; removed: boolean }>;
+    removedCount: number;
+  }> {
+    const { repoRoot } = await this.resolveValidatedGitRepo(repoDir);
+    const worktreeRoot = path.join(repoRoot, WORKTREE_ROOT_DIRNAME);
+    if (!fs.existsSync(worktreeRoot) || !fs.statSync(worktreeRoot).isDirectory()) {
+      return { repoRoot, worktreeRoot, scanned: 0, orphans: [], removedCount: 0 };
+    }
+
+    const activePaths = new Set(
+      this.store
+        .listSessions()
+        .filter((s) => s.worktree && s.worktree.status === 'active')
+        .map((s) => resolveCanonicalPath(s.worktree!.worktreePath).toLowerCase())
+    );
+
+    const entries = fs.readdirSync(worktreeRoot, { withFileTypes: true }).filter((d) => d.isDirectory());
+    const orphans: Array<{ name: string; path: string; removed: boolean }> = [];
+    let removedCount = 0;
+
+    for (const entry of entries) {
+      const fullPath = path.join(worktreeRoot, entry.name);
+      const canonical = resolveCanonicalPath(fullPath).toLowerCase();
+      if (activePaths.has(canonical)) continue;
+
+      let removed = false;
+      if (opts.apply) {
+        const rmRes = await execGit(['worktree', 'remove', '--force', fullPath], repoRoot, 20_000);
+        if (rmRes.exitCode !== 0 && fs.existsSync(fullPath)) {
+          try {
+            fs.rmSync(fullPath, { recursive: true, force: true });
+          } catch {}
+        }
+        removed = !fs.existsSync(fullPath);
+        if (removed) removedCount += 1;
+      }
+      orphans.push({ name: entry.name, path: fullPath, removed });
+    }
+
+    if (opts.apply && removedCount > 0) {
+      await execGit(['worktree', 'prune'], repoRoot);
+      const tr = this.store.addTrace({
+        level: 'info',
+        sessionId: null,
+        messageId: null,
+        senderId: 'worktree',
+        targetId: repoRoot,
+        summary: `已清理 ${removedCount} 个孤儿 Worktree 目录`,
+      });
+      this.sse.broadcast('trace', tr);
+    }
+
+    return {
+      repoRoot,
+      worktreeRoot,
+      scanned: entries.length,
+      orphans,
+      removedCount,
+    };
+  }
 }

@@ -351,6 +351,7 @@ export class WatchdogManager {
         debatePreset: 'code_review',
         autoVerifyCmd: wd.command,
         requireVerifyBeforeConsensus: true,
+        silentContract: true,
         maxRounds: 4,
         currentRound: 0,
         cooldownSec: 3,

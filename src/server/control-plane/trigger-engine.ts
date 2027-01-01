@@ -414,6 +414,7 @@ export class ControlPlaneTriggerEngine {
       debatePreset: matchedRule.preset,
       autoVerifyCmd: matchedRule.verifyCmd || ws.defaultVerifyCmd,
       requireVerifyBeforeConsensus: matchedRule.preset === 'dev_pipeline',
+      silentContract: true,
       maxRounds: 4,
       currentRound: 0,
       cooldownSec: 3,

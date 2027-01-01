@@ -343,6 +343,7 @@ export const SessionSchema = z.object({
   debatePreset: DebatePresetIdSchema.default('balanced'),
   autoVerifyCmd: z.string().default(''),
   requireVerifyBeforeConsensus: z.boolean().default(false),
+  silentContract: z.boolean().default(false),
   maxRounds: z.number().int().min(1).max(30).default(6),
   currentRound: z.number().int().min(0).default(0),
   cooldownSec: z.number().int().min(1).max(120).default(3),

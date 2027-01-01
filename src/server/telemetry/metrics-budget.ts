@@ -263,6 +263,27 @@ export function buildEnhancedCollaborationMetrics(store: AgentBridgeStore) {
     };
   });
 
+  // v3.2 Unit Repair Cost & Circuit-Breaker Benchmarks
+  const deliveries = store.listDeliveryRecords({ limit: 500 });
+  const greenDeliveries = deliveries.filter((d) => d.verified);
+  const tokensBySession = new Map<string, number>();
+  for (const t of turnTel) {
+    if (!t.sessionId) continue;
+    tokensBySession.set(t.sessionId, (tokensBySession.get(t.sessionId) || 0) + t.estInputTokens + t.estOutputTokens);
+  }
+  const greenSessionTokenSamples = greenDeliveries
+    .map((d) => tokensBySession.get(d.sessionId) || 0)
+    .filter((tok) => tok > 0);
+  const avgTokensPerGreenDelivery =
+    greenSessionTokenSamples.length > 0
+      ? Math.round(greenSessionTokenSamples.reduce((a, b) => a + b, 0) / greenSessionTokenSamples.length)
+      : null;
+
+  const traces = store.listTraces(500);
+  const circuitBreakerIntercepts = traces.filter((tr) =>
+    /熔断|budget|circuit|重复报错/i.test(tr.summary || '')
+  ).length;
+
   return {
     ...base,
     summary: {
@@ -271,6 +292,9 @@ export function buildEnhancedCollaborationMetrics(store: AgentBridgeStore) {
       p50LatencyMs: overallP50,
       p95LatencyMs: overallP95,
       totalEstimatedTokens,
+      greenDeliveriesCount: greenDeliveries.length,
+      avgTokensPerGreenDelivery,
+      circuitBreakerIntercepts,
     },
     byPreset,
     byProvider,

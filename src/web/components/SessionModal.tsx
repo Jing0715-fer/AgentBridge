@@ -33,6 +33,7 @@ export function SessionModal() {
   const [cooldownSec, setCooldownSec] = useState(3);
   const [autoVerifyCmd, setAutoVerifyCmd] = useState('');
   const [requireVerify, setRequireVerify] = useState(false);
+  const [silentContract, setSilentContract] = useState(false);
   const [geminiModel, setGeminiModel] = useState('Helium');
   const [geminiMode, setGeminiMode] = useState<'task' | 'chat'>('task');
   const [isolationMode, setIsolationMode] = useState<IsolationMode>('shared');
@@ -58,6 +59,7 @@ export function SessionModal() {
       setCooldownSec(editing.cooldownSec);
       setAutoVerifyCmd(editing.autoVerifyCmd);
       setRequireVerify(editing.requireVerifyBeforeConsensus);
+      setSilentContract(Boolean(editing.silentContract));
       setGeminiModel(editing.geminiModel);
       setGeminiMode(editing.geminiMode);
       setIsolationMode(editing.isolationMode || 'shared');
@@ -78,6 +80,7 @@ export function SessionModal() {
       setCooldownSec(3);
       setAutoVerifyCmd('');
       setRequireVerify(false);
+      setSilentContract(false);
       setGeminiModel(config?.geminiModel || 'Helium');
       setGeminiMode(config?.geminiMode || 'task');
       setIsolationMode('shared');
@@ -124,6 +127,7 @@ export function SessionModal() {
         cooldownSec,
         autoVerifyCmd: autoVerifyCmd.trim(),
         requireVerifyBeforeConsensus: requireVerify,
+        silentContract,
         geminiModel,
         geminiMode,
         isolationMode,
@@ -179,6 +183,79 @@ export function SessionModal() {
         </div>
 
         <form id="session-modal-form" onSubmit={(e) => void handleSubmit(e)} className="flex-1 overflow-y-auto px-5 py-4 space-y-4 text-ui">
+          {/* Quick Engineering Templates (v3.2) */}
+          {!editing && (
+            <div className="space-y-1.5">
+              <div className="section-label">一键高频工程模板</div>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  {
+                    label: '修单测',
+                    title: '修复失败单元测试',
+                    goal: '定位失败单元测试根因，输出最小精准补丁并跑通全部测试。',
+                    preset: 'dev_pipeline' as DebatePresetId,
+                    isolation: 'git_worktree' as IsolationMode,
+                    verifyCmd: 'npm test',
+                    requireV: true,
+                    silent: true,
+                    rounds: 6,
+                  },
+                  {
+                    label: '修 Lint / TS',
+                    title: '修复 TypeScript 与 Lint 告警',
+                    goal: '消除所有类型检查与 ESLint 报错，不引入功能回归。',
+                    preset: 'dev_pipeline' as DebatePresetId,
+                    isolation: 'git_worktree' as IsolationMode,
+                    verifyCmd: 'npm run typecheck && npm run lint',
+                    requireV: true,
+                    silent: true,
+                    rounds: 5,
+                  },
+                  {
+                    label: '补回归测试',
+                    title: '补充边界条件与回归测试',
+                    goal: '针对核心路径补充覆盖率与边界用例，并确保全量测试通过。',
+                    preset: 'dev_pipeline' as DebatePresetId,
+                    isolation: 'git_worktree' as IsolationMode,
+                    verifyCmd: 'npm test',
+                    requireV: true,
+                    silent: true,
+                    rounds: 6,
+                  },
+                  {
+                    label: 'PR 审查',
+                    title: '变更 Diff 安全与质量审查',
+                    goal: '按高风险到低风险列出阻塞缺陷、最小修复补丁与回归检查项。',
+                    preset: 'code_review' as DebatePresetId,
+                    isolation: 'shared' as IsolationMode,
+                    verifyCmd: '',
+                    requireV: false,
+                    silent: true,
+                    rounds: 4,
+                  },
+                ].map((tpl) => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    onClick={() => {
+                      setTitle(tpl.title);
+                      setGoal(tpl.goal);
+                      setDebatePreset(tpl.preset);
+                      setIsolationMode(tpl.isolation);
+                      setAutoVerifyCmd(tpl.verifyCmd);
+                      setRequireVerify(tpl.requireV);
+                      setSilentContract(tpl.silent);
+                      setMaxRounds(tpl.rounds);
+                    }}
+                    className="btn btn-secondary btn-sm text-xs"
+                  >
+                    {tpl.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Basic Info */}
           <div className="space-y-2.5">
             <div className="section-label">基础信息</div>
@@ -415,6 +492,18 @@ export function SessionModal() {
                 <span className="text-xs text-fg-2">结案前强制验证通过</span>
               </label>
             </div>
+
+            <label className="flex items-center gap-2 cursor-pointer select-none pt-1">
+              <input
+                type="checkbox"
+                checked={silentContract}
+                onChange={(e) => setSilentContract(e.target.checked)}
+                className="rounded accent-[var(--accent)]"
+              />
+              <span className="text-xs text-fg-2">
+                启用静默契约模式 (Silent Contract) — 禁止寒暄与散文复述，仅输出补丁、验证命令与阻塞根因
+              </span>
+            </label>
 
             <label className="block space-y-1.5">
               <span className="text-xs text-fg-2 font-medium">自定义系统提示词（可选）</span>
