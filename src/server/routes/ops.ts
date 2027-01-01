@@ -647,11 +647,20 @@ export function createOpsRoutes(ctx: AppContext): Hono {
     const workspaceDir = (c.req.query('workspaceDir') || '').trim() || undefined;
     const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 100)));
     const raw = ctx.store.listPitfallEntries(workspaceDir, limit);
+    const sanitizePathText = (text: string, wsDir?: string): string => {
+      let out = text;
+      if (wsDir) {
+        out = out.split(wsDir).join('<WORKSPACE>');
+      }
+      return out
+        .replace(/[A-Za-z]:\\[^\s'"]+/g, '<PATH>')
+        .replace(/\/(?:Users|home|tmp|var|private|opt|root|mnt|srv|workspace)\/[^\s'"]+/g, '<PATH>');
+    };
     const items = raw.map((p) => ({
       errorSignature: p.errorSignature,
       command: p.command,
-      symptom: p.symptom.replace(/[A-Za-z]:\\[^\s'"]+/g, '<PATH>').replace(/\/(?:Users|home)\/[^\s'"]+/g, '<PATH>'),
-      fixSummary: p.fixSummary.replace(/[A-Za-z]:\\[^\s'"]+/g, '<PATH>').replace(/\/(?:Users|home)\/[^\s'"]+/g, '<PATH>'),
+      symptom: sanitizePathText(p.symptom, workspaceDir),
+      fixSummary: sanitizePathText(p.fixSummary, workspaceDir),
       files: p.files.map((f) => f.replace(/\\/g, '/').split('/').slice(-3).join('/')),
       hitCount: p.hitCount,
     }));
