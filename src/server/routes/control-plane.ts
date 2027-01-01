@@ -15,7 +15,9 @@ import {
   listOutboundWebhooks,
   type OutboundEventType,
 } from '../control-plane/outbound-webhook.js';
+import { resolveRepoBlastRadiusPolicy } from '../control-plane/workspace-profile.js';
 import { evaluateBlastRadius } from '../orchestrator/blast-radius-guard.js';
+import { buildDeliveryAttestation } from '../orchestrator/delivery-attestation.js';
 import { nowIso, uid } from '../utils/ids.js';
 
 const RegisterWorkspaceSchema = z.object({
@@ -264,7 +266,7 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
     const allowSet =
       Array.isArray(body.sessionIds) && body.sessionIds.length > 0 ? new Set(body.sessionIds.map(String)) : null;
 
-    const merged: Array<{ sessionId: string; branchName: string; commitHash: string }> = [];
+    const merged: Array<{ sessionId: string; branchName: string; commitHash: string; attestationSha256: string | null }> = [];
     const skipped: Array<{ sessionId: string; reason: string }> = [];
 
     for (const item of queue) {
@@ -281,9 +283,13 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
         skipped.push({ sessionId: item.sessionId, reason: '存在合并冲突' });
         continue;
       }
+      const changedFiles = item.diff?.files?.map((f) => f.path) || [];
+      const diffText = item.diff?.diffText || '';
+      const repoPolicy = resolveRepoBlastRadiusPolicy(item.worktree.baseRepoDir);
       const guard = evaluateBlastRadius({
-        changedFiles: item.diff?.files?.map((f) => f.path) || [],
-        diffText: item.diff?.diffText || '',
+        changedFiles,
+        diffText,
+        policy: repoPolicy,
       });
       if (!guard.ok) {
         skipped.push({
@@ -303,15 +309,28 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
           cleanup: body.cleanup !== false,
           confirmed: true,
         });
+        const attestation = buildDeliveryAttestation(ctx.store, item.sessionId, { changedFiles, diffText });
+        const attestationSha256 = attestation?.sha256 ?? null;
         merged.push({
           sessionId: item.sessionId,
           branchName: item.worktree.branchName,
           commitHash: res.commitHash,
+          attestationSha256,
         });
+        const tr = ctx.store.addTrace({
+          level: 'info',
+          sessionId: item.sessionId,
+          messageId: null,
+          senderId: 'control-plane',
+          targetId: res.commitHash,
+          summary: `批量合并完成 ${item.worktree.branchName} (${res.commitHash.slice(0, 7)}${attestationSha256 ? ` · SHA256:${attestationSha256.slice(0, 12)}` : ''})`,
+        });
+        ctx.sse.broadcast('trace', tr);
         void dispatchOutboundEvent(ctx.store, 'delivery.merged', {
           sessionId: item.sessionId,
           branchName: item.worktree.branchName,
           commitHash: res.commitHash,
+          attestationSha256,
         }).catch(() => {});
       } catch (err) {
         skipped.push({ sessionId: item.sessionId, reason: err instanceof Error ? err.message : String(err) });

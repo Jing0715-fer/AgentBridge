@@ -49,3 +49,10 @@ npm test
 - 本机可信 CLI（Codex / WorkBuddy）：`node mcp-server.mjs --agent codex --profile full`
 - 外部远程隧道（`gemini-pc-agent`）：`node mcp-server.mjs --agent gemini --profile collab_only`（禁用远程写盘与本地 Runner 执行）
 - 只读观察者：`node mcp-server.mjs --agent observer --profile read_only`
+
+## v3.9 治理与运维能力
+
+- **Policy-as-Code（`.agentbridge.json`）**：在仓库根目录声明 `blastRadius`（`maxFilesChanged`、`allowedGlobs`、`lockSensitiveFiles`、`blockTestTampering`）与 `budgetPolicy`，创建会话与批量合并时自动生效。
+- **SQLite WAL 压缩与热备份快照**：提供 `POST /api/ops/db/vacuum`、`POST /api/ops/backup`（自动 WAL Checkpoint + SHA-256 校验 + 保留期裁剪）与 `GET /api/ops/backups`。
+- **FinOps 成本归因与 CSV 导出**：Monitor 看板支持按 Workspace / Session / Provider 统计 USD 成本并一键下载 `GET /api/benchmarks/cost-attribution.csv`。
+- **统一 DevOps CLI（`bridge-cli.mjs`）**：兼容 `--agent` SSE 桥接模式，并新增 `pareto`、`cost [--csv]`、`checkpoint <sessionId>`、`attest <sessionId> [--verify]`、`backup [--vacuum]` 子命令。详见 [`docs/v3.9-Governance-Guide.md`](docs/v3.9-Governance-Guide.md)。

@@ -305,6 +305,13 @@ export class SessionTurnRunner {
       summary: `✅ 会话「${sess.title}」已完成收尾：${reason}`,
     });
     sse.broadcast('trace', tr);
+    void dispatchOutboundEvent(store, 'session.completed', {
+      sessionId: sess.id,
+      title: sess.title,
+      reason,
+      rounds: sess.currentRound,
+      workspaceDir: sess.workspaceDir,
+    }).catch(() => {});
   }
 
   async onAgentReply(sessionId: string, msg: Message, expectedEpoch?: number): Promise<void> {

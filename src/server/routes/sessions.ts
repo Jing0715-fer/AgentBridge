@@ -16,6 +16,7 @@ import {
 } from '../../shared/schemas.js';
 import type { AppContext } from '../app-context.js';
 import { buildSessionBrief } from '../context/context-engine.js';
+import { resolveRepoBudgetPolicy } from '../control-plane/workspace-profile.js';
 import { buildPrDraftPayload, createDraftPrViaGh, formatPrFeedbackPrompt } from '../git/pr-bridge.js';
 import type { WorktreeMergeStrategy } from '../git/worktree-manager.js';
 import { buildAdrProposalContent, buildSessionDigest } from '../orchestrator/digest-adr.js';
@@ -133,7 +134,10 @@ export function createSessionRoutes(ctx: AppContext): Hono {
       digest: null,
       isolationMode: body.isolationMode ?? 'shared',
       worktree: null,
-      budgetPolicy: BudgetPolicySchema.parse({ ...DEFAULT_BUDGET_POLICY, ...(body.budgetPolicy || {}) }),
+      budgetPolicy: BudgetPolicySchema.parse({
+        ...DEFAULT_BUDGET_POLICY,
+        ...resolveRepoBudgetPolicy(body.workspaceDir, body.budgetPolicy),
+      }),
       visualVerify: body.visualVerify ? VisualVerifyConfigSchema.parse(body.visualVerify) : null,
       createdAt: ts,
       updatedAt: ts,

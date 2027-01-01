@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import type { AppContext } from '../app-context.js';
+import { resolveRepoBlastRadiusPolicy } from '../control-plane/workspace-profile.js';
 import { evaluateBlastRadius, type BlastRadiusPolicy } from '../orchestrator/blast-radius-guard.js';
 import {
   createSessionCheckpoint,
@@ -48,10 +49,11 @@ export function registerSessionAuditRoutes(app: Hono, ctx: AppContext): void {
       }
     }
 
+    const effectivePolicy = resolveRepoBlastRadiusPolicy(sess.workspaceDir, body.policy);
     const evaluation = evaluateBlastRadius({
       changedFiles,
       diffText,
-      policy: body.policy,
+      policy: effectivePolicy,
     });
     return c.json(evaluation, evaluation.ok ? 200 : 422);
   });

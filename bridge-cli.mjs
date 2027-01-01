@@ -1,26 +1,57 @@
 #!/usr/bin/env node
 /**
- * AgentBridge v3 Universal CLI Bridge Adapter
- * - Reads local Bearer token automatically (AGENT_BRIDGE_TOKEN or data/.bridge-token)
- * - Supports sessionId preservation, EPIPE-safe subprocess execution, timeouts, and exponential reconnect backoff.
+ * AgentBridge v3.9 Universal CLI Bridge Adapter & DevOps CLI
+ * - Bridge mode (backward compatible):
+ *     node bridge-cli.mjs --agent <handle> [--cmd "<bin> [args]"] [--host 127.0.0.1] [--port 3880]
+ * - DevOps subcommands (v3.9):
+ *     node bridge-cli.mjs pareto [--host ...] [--port ...]
+ *     node bridge-cli.mjs cost [--csv]
+ *     node bridge-cli.mjs checkpoint <sessionId> [--label "..."]
+ *     node bridge-cli.mjs attest <sessionId> [--verify] [--md]
+ *     node bridge-cli.mjs backup [--label "..."] [--vacuum]
  */
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SUBCOMMANDS = new Set(['pareto', 'cost', 'checkpoint', 'attest', 'backup', 'help', '--help', '-h']);
+
+function resolveDefaultToken() {
+  if (process.env.AGENT_BRIDGE_TOKEN) return process.env.AGENT_BRIDGE_TOKEN;
+  const tokenPath = path.join(__dirname, 'data', '.bridge-token');
+  try {
+    if (fs.existsSync(tokenPath)) return fs.readFileSync(tokenPath, 'utf8').trim();
+  } catch {}
+  return '';
+}
 
 function parseArgs(argv) {
+  const first = argv[2] && !argv[2].startsWith('--') && SUBCOMMANDS.has(argv[2]) ? argv[2] : '';
+  const isHelpFlag = argv[2] === '--help' || argv[2] === '-h';
+  const subcommand = isHelpFlag ? 'help' : first;
+  const startIdx = subcommand ? 3 : 2;
+  const positional = [];
+
   const args = {
+    subcommand,
+    positional,
     host: process.env.AGENT_BRIDGE_HOST || '127.0.0.1',
     port: process.env.AGENT_BRIDGE_PORT || '3880',
     agent: process.env.AGENT_BRIDGE_ID || '',
     cmd: '',
     timeoutMs: 300_000,
     token: process.env.AGENT_BRIDGE_TOKEN || '',
+    csv: false,
+    verify: false,
+    md: false,
+    vacuum: false,
+    label: '',
   };
-  for (let i = 2; i < argv.length; i += 1) {
+
+  for (let i = startIdx; i < argv.length; i += 1) {
     const k = argv[i];
     const next = i + 1 < argv.length ? argv[i + 1] : undefined;
     if (k === '--host' && next) { args.host = next; i += 1; }
@@ -29,28 +60,139 @@ function parseArgs(argv) {
     else if (k === '--cmd' && next) { args.cmd = next; i += 1; }
     else if (k === '--timeout' && next) { args.timeoutMs = Math.max(5000, Number(next) || 300_000); i += 1; }
     else if (k === '--token' && next) { args.token = next; i += 1; }
+    else if (k === '--label' && next) { args.label = next; i += 1; }
+    else if (k === '--csv') { args.csv = true; }
+    else if (k === '--verify') { args.verify = true; }
+    else if (k === '--md') { args.md = true; }
+    else if (k === '--vacuum') { args.vacuum = true; }
+    else if (!k.startsWith('--')) { positional.push(k); }
   }
   if (!args.token) {
-    const tokenPath = path.join(__dirname, 'data', '.bridge-token');
-    try {
-      if (fs.existsSync(tokenPath)) args.token = fs.readFileSync(tokenPath, 'utf8').trim();
-    } catch {}
+    args.token = resolveDefaultToken();
   }
   return args;
 }
 
-const { host, port, agent, cmd, timeoutMs, token } = parseArgs(process.argv);
-if (!agent) {
-  console.error('Usage: node bridge-cli.mjs --agent <handle> [--cmd "<bin> [args]"] [--host 127.0.0.1] [--port 3880]');
-  process.exit(1);
-}
-
+const parsed = parseArgs(process.argv);
+const { subcommand, positional, host, port, agent, cmd, timeoutMs, token } = parsed;
 const hubBase = `http://${host}:${port}`;
 
 function authHeaders(extra = {}) {
   const h = { ...extra };
   if (token) h.Authorization = `Bearer ${token}`;
   return h;
+}
+
+function printHelp() {
+  console.log(`AgentBridge v3.9 CLI
+
+Bridge Mode:
+  node bridge-cli.mjs --agent <handle> [--cmd "<bin> [args]"] [--host 127.0.0.1] [--port 3880]
+
+DevOps Subcommands:
+  node bridge-cli.mjs pareto                                  Query Provider Pareto Frontier benchmarks
+  node bridge-cli.mjs cost [--csv]                            Query FinOps cost attribution (JSON or CSV)
+  node bridge-cli.mjs checkpoint <sessionId> [--label "..."]  Save a deterministic session checkpoint
+  node bridge-cli.mjs attest <sessionId> [--verify] [--md]    Fetch/verify SHA-256 Delivery Attestation
+  node bridge-cli.mjs backup [--label "..."] [--vacuum]       Run WAL checkpoint + hot SQLite backup`);
+}
+
+function verifyAttestationDigest(manifest) {
+  if (!manifest || typeof manifest !== 'object' || !manifest.payload || typeof manifest.sha256 !== 'string') {
+    return { valid: false, expected: null, actual: manifest?.sha256 ?? null };
+  }
+  const expected = crypto.createHash('sha256').update(JSON.stringify(manifest.payload), 'utf8').digest('hex');
+  const a = Buffer.from(manifest.sha256, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  const valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+  return { valid, expected, actual: manifest.sha256 };
+}
+
+async function runSubcommand() {
+  if (subcommand === 'help') {
+    printHelp();
+    return;
+  }
+
+  if (subcommand === 'pareto') {
+    const resp = await fetch(`${hubBase}/api/benchmarks/providers`, { headers: authHeaders() });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+    console.log(JSON.stringify(await resp.json(), null, 2));
+    return;
+  }
+
+  if (subcommand === 'cost') {
+    const endpoint = parsed.csv ? '/api/benchmarks/cost-attribution.csv' : '/api/benchmarks/cost-attribution';
+    const resp = await fetch(`${hubBase}${endpoint}`, { headers: authHeaders() });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+    if (parsed.csv) {
+      process.stdout.write(await resp.text());
+    } else {
+      console.log(JSON.stringify(await resp.json(), null, 2));
+    }
+    return;
+  }
+
+  if (subcommand === 'checkpoint') {
+    const sessionId = positional[0];
+    if (!sessionId) throw new Error('Usage: node bridge-cli.mjs checkpoint <sessionId> [--label "..."]');
+    const resp = await fetch(`${hubBase}/api/sessions/${encodeURIComponent(sessionId)}/checkpoint`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(parsed.label ? { label: parsed.label } : {}),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+    console.log(JSON.stringify(await resp.json(), null, 2));
+    return;
+  }
+
+  if (subcommand === 'attest') {
+    const sessionId = positional[0];
+    if (!sessionId) throw new Error('Usage: node bridge-cli.mjs attest <sessionId> [--verify] [--md]');
+    if (parsed.md) {
+      const resp = await fetch(`${hubBase}/api/sessions/${encodeURIComponent(sessionId)}/attestation.md`, {
+        headers: authHeaders(),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      process.stdout.write(await resp.text());
+      return;
+    }
+    const resp = await fetch(`${hubBase}/api/sessions/${encodeURIComponent(sessionId)}/attestation`, {
+      headers: authHeaders(),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+    const manifest = await resp.json();
+    if (parsed.verify) {
+      const check = verifyAttestationDigest(manifest);
+      console.log(JSON.stringify({ ok: check.valid, sessionId, sha256: manifest.sha256, expected: check.expected }, null, 2));
+      if (!check.valid) process.exit(1);
+      return;
+    }
+    console.log(JSON.stringify(manifest, null, 2));
+    return;
+  }
+
+  if (subcommand === 'backup') {
+    const out = {};
+    if (parsed.vacuum) {
+      const vacResp = await fetch(`${hubBase}/api/ops/db/vacuum`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: '{}',
+      });
+      if (!vacResp.ok) throw new Error(`Vacuum HTTP ${vacResp.status}: ${await vacResp.text()}`);
+      out.vacuum = await vacResp.json();
+    }
+    const bkpResp = await fetch(`${hubBase}/api/ops/backup`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(parsed.label ? { label: parsed.label } : {}),
+    });
+    if (!bkpResp.ok) throw new Error(`Backup HTTP ${bkpResp.status}: ${await bkpResp.text()}`);
+    out.backup = await bkpResp.json();
+    console.log(JSON.stringify(parsed.vacuum ? out : out.backup, null, 2));
+    return;
+  }
 }
 
 function splitCommand(cmdStr) {
@@ -198,4 +340,15 @@ async function loop() {
   }
 }
 
-void loop();
+if (subcommand) {
+  runSubcommand().catch((err) => {
+    console.error(`[AgentBridge CLI] ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
+} else {
+  if (!agent) {
+    printHelp();
+    process.exit(1);
+  }
+  void loop();
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * AgentBridge v3.8 CI Regression Budget & Baseline Diff Gate
+ * AgentBridge v3.9 CI Regression Budget & Baseline Diff Gate
  * Fails CI if:
  *  1. Main frontend entry JS bundle exceeds 450 kB or grows > +20 kB vs scripts/bench-baseline.json
  *  2. dogfood-bench Silent Contract token saving drops below 50% (or > 3% vs baseline) or risk matrix < 4/4
@@ -83,11 +83,13 @@ if (typeof pareto.summary?.p95LatencyMs === 'number' && pareto.summary.p95Latenc
   process.exit(1);
 }
 
-// v3.8 Modular Source Budget Gate
+// v3.9 Modular Source Budget Gate
 const MODULE_SIZE_LIMITS_KB = {
-  'src/server/storage/db.ts': 80,
+  'src/server/storage/db.ts': 68,
   'src/server/storage/db-control-plane.ts': 25,
   'src/server/storage/db-telemetry.ts': 25,
+  'src/server/storage/db-governance.ts': 25,
+  'src/server/storage/db-backup.ts': 15,
   'src/server/routes/sessions.ts': 43,
   'src/server/routes/sessions-audit.ts': 25,
   'src/server/routes/ops.ts': 35,

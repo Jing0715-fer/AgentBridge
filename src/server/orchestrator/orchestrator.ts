@@ -218,6 +218,10 @@ export class Orchestrator {
     return sess;
   }
 
+  finalizeSession(sess: Session, reason: string): void {
+    this.runner.finalizeSession(sess, reason);
+  }
+
   resumeSession(sessionId: string): Session {
     const sess = this.store.getSession(sessionId);
     if (!sess) throw new Error('会话不存在');

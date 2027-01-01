@@ -7,6 +7,7 @@ import { formatBytes, formatTimeShort } from '@web/utils/markdown';
 export function MonitorView() {
   const [summary, setSummary] = useState<any>(null);
   const [metrics, setMetrics] = useState<any>(null);
+  const [costAttr, setCostAttr] = useState<any>(null);
   const [webhooks, setWebhooks] = useState<Array<{ id: string; url: string; events: string[]; enabled: boolean }>>([]);
   const [newWhUrl, setNewWhUrl] = useState('');
   const [whStatus, setWhStatus] = useState('');
@@ -15,17 +16,19 @@ export function MonitorView() {
   const load = async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const [s, m, wh] = await Promise.all([
+      const [s, m, wh, ca] = await Promise.all([
         apiFetch('/api/monitor/summary', { signal }),
         apiFetch('/api/metrics/collaboration', { signal }),
         apiFetch<{ webhooks: Array<{ id: string; url: string; events: string[]; enabled: boolean }> }>(
           '/api/control-plane/outbound-webhooks',
           { signal }
         ).catch(() => ({ webhooks: [] })),
+        apiFetch('/api/benchmarks/cost-attribution', { signal }).catch(() => null),
       ]);
       setSummary(s);
       setMetrics(m);
       setWebhooks(wh.webhooks || []);
+      setCostAttr(ca);
     } catch {
       // ignore abort
     } finally {
@@ -421,6 +424,92 @@ export function MonitorView() {
                 </table>
               </div>
             </div>
+
+            {/* v3.9 FinOps Cost Attribution Board */}
+            {costAttr && (
+              <div className="card overflow-hidden">
+                <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-ui font-semibold text-fg">FinOps 成本归因看板</span>
+                    <span className="chip tone-neutral font-mono tabular-nums">
+                      ${Number(costAttr.totalEstimatedUsd || 0).toFixed(4)}
+                    </span>
+                    <span className="text-xs text-fg-muted font-mono tabular-nums">
+                      {Number(costAttr.totalTokens || 0).toLocaleString()} tokens · {costAttr.totalTurns || 0} turns
+                    </span>
+                  </div>
+                  <a
+                    href="/api/benchmarks/cost-attribution.csv"
+                    download="agentbridge-cost-attribution.csv"
+                    className="btn btn-secondary btn-xs"
+                  >
+                    导出 CSV
+                  </a>
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-line">
+                  <div className="p-3">
+                    <div className="text-xs font-medium text-fg-muted mb-2">Top Workspaces (USD)</div>
+                    {(costAttr.byWorkspace || []).length === 0 ? (
+                      <div className="text-xs text-fg-faint py-4 text-center">暂无成本记录</div>
+                    ) : (
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="text-fg-faint border-b border-line">
+                            <th className="text-left py-1 font-medium">Workspace</th>
+                            <th className="text-right py-1 font-medium">Tokens</th>
+                            <th className="text-right py-1 font-medium">USD</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line/60">
+                          {(costAttr.byWorkspace || []).slice(0, 6).map((w: any) => (
+                            <tr key={w.workspaceDir}>
+                              <td className="py-1.5 font-mono truncate max-w-[220px]" title={w.workspaceDir}>
+                                {w.workspaceDir}
+                              </td>
+                              <td className="py-1.5 text-right font-mono tabular-nums text-fg-muted">
+                                {Number(w.tokens || 0).toLocaleString()}
+                              </td>
+                              <td className="py-1.5 text-right font-mono tabular-nums text-fg">
+                                ${Number(w.estimatedUsd || 0).toFixed(4)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                  <div className="p-3">
+                    <div className="text-xs font-medium text-fg-muted mb-2">Top Sessions (USD)</div>
+                    {(costAttr.bySession || []).length === 0 ? (
+                      <div className="text-xs text-fg-faint py-4 text-center">暂无会话成本</div>
+                    ) : (
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="text-fg-faint border-b border-line">
+                            <th className="text-left py-1 font-medium">Session</th>
+                            <th className="text-right py-1 font-medium">Turns</th>
+                            <th className="text-right py-1 font-medium">USD</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line/60">
+                          {(costAttr.bySession || []).slice(0, 6).map((s: any) => (
+                            <tr key={s.sessionId}>
+                              <td className="py-1.5 truncate max-w-[220px]" title={s.title}>
+                                {s.title}
+                              </td>
+                              <td className="py-1.5 text-right font-mono tabular-nums text-fg-muted">{s.turns}</td>
+                              <td className="py-1.5 text-right font-mono tabular-nums text-fg">
+                                ${Number(s.estimatedUsd || 0).toFixed(4)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* v3.8 Outbound Signed Webhook Bus */}
             <div className="card overflow-hidden">
