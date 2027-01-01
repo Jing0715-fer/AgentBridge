@@ -101,12 +101,90 @@ def main() -> int:
                 f"Expected SessionModal chunk on click, got: {after_modal_chunks}"
             )
 
-            # 3. Mobile `/mobile` route
+            # 3. Mobile `/mobile` route — Empty-session state assertions (390x844)
             page.set_viewport_size({"width": 390, "height": 844})
             page.goto(f"{base}/mobile", wait_until="networkidle", timeout=20000)
-            page.wait_for_timeout(400)
             mobile_chunks = [c for c in sorted(set(js_chunks)) if "MobileConsoleView" in c]
             assert mobile_chunks, "Expected MobileConsoleView chunk on /mobile"
+
+            mobile_shell_selectors = [
+                '[data-testid="mobile-console"]',
+                '[data-testid="mobile-header"]',
+                '[data-testid="mobile-sse-dot"]',
+                '[data-testid="mobile-theme-toggle"]',
+                '[data-testid="mobile-switch-desktop"]',
+                '[data-testid="mobile-tablist"]',
+                '[data-testid="mobile-tab-writes"]',
+                '[data-testid="mobile-tab-deliveries"]',
+                '[data-testid="mobile-tab-digests"]',
+                '[data-testid="mobile-main"]',
+            ]
+            for sel in mobile_shell_selectors:
+                page.locator(sel).first.wait_for(state="visible", timeout=5000)
+
+            # Empty state across all 3 mobile tabs
+            page.locator('[data-testid="mobile-writes-empty"]').first.wait_for(state="visible", timeout=5000)
+            page.locator('[data-testid="mobile-tab-deliveries"]').click()
+            page.locator('[data-testid="mobile-deliveries-refresh"]').first.wait_for(state="visible", timeout=5000)
+            page.locator('[data-testid="mobile-deliveries-empty"]').first.wait_for(state="visible", timeout=5000)
+            page.locator('[data-testid="mobile-tab-digests"]').click()
+            page.locator('[data-testid="mobile-digests-empty"]').first.wait_for(state="visible", timeout=5000)
+
+            empty_overflow = int(
+                page.evaluate("() => Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth))")
+            )
+            assert empty_overflow <= 4, f"Mobile empty-state horizontal overflow: {empty_overflow}px"
+
+            # 4. Mobile `/mobile` route — Populated-session state (session + pending write + digest)
+            import json as _json
+
+            def _api_post(path_str: str, payload: dict) -> dict:
+                req = urllib.request.Request(
+                    f"{base}{path_str}",
+                    data=_json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return _json.loads(resp.read().decode("utf-8"))
+
+            sess = _api_post(
+                "/api/sessions",
+                {
+                    "title": "Mobile Smoke Session",
+                    "goal": "Verify mobile populated DOM",
+                    "workspaceDir": tmp_data,
+                    "participants": ["gemini", "codex"],
+                    "debatePreset": "dev_pipeline",
+                },
+            )
+            _api_post(
+                "/api/writes/propose",
+                {
+                    "targetPath": str(Path(tmp_data) / "mobile-smoke.txt"),
+                    "content": "hello mobile console\n",
+                    "kind": "overwrite",
+                    "requestedBy": "codex",
+                    "sessionId": sess["id"],
+                },
+            )
+            _api_post(f"/api/sessions/{sess['id']}/digest", {})
+
+            page.goto(f"{base}/mobile", wait_until="networkidle", timeout=20000)
+            for sel in [
+                '[data-testid="mobile-write-card"]',
+                '[data-testid="mobile-write-approve"]',
+                '[data-testid="mobile-write-reject"]',
+            ]:
+                page.locator(sel).first.wait_for(state="visible", timeout=5000)
+
+            page.locator('[data-testid="mobile-tab-digests"]').click()
+            page.locator('[data-testid="mobile-digest-card"]').first.wait_for(state="visible", timeout=5000)
+
+            populated_overflow = int(
+                page.evaluate("() => Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth))")
+            )
+            assert populated_overflow <= 4, f"Mobile populated-state horizontal overflow: {populated_overflow}px"
 
             browser.close()
 
@@ -115,7 +193,8 @@ def main() -> int:
 
         print(
             f"BROWSER_SMOKE_PASS port={port} initial_chunks={len(initial_chunks)} "
-            f"modal_chunk={after_modal_chunks[0]} mobile_chunk={mobile_chunks[0]}"
+            f"modal_chunk={after_modal_chunks[0]} mobile_chunk={mobile_chunks[0]} "
+            f"mobile_empty_overflow={empty_overflow}px mobile_populated_overflow={populated_overflow}px"
         )
         return 0
     finally:

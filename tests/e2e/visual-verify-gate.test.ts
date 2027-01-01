@@ -10,6 +10,10 @@ import {
   executeVisualVerification,
   validateVisualVerifyUrl,
 } from '../../src/server/orchestrator/verification-gate.js';
+import {
+  MOBILE_VISUAL_VERIFY_SELECTORS,
+  resolveDefaultAssertSelectors,
+} from '../../src/server/orchestrator/visual-verify-gate.js';
 import { createIsolatedTestHub } from '../helpers/test-server.js';
 
 function startFixtureHtmlServer(): Promise<{ server: http.Server; baseUrl: string }> {
@@ -206,5 +210,24 @@ describe('E2E: v3.2 Playwright Visual Verify Gate Plugin & Multimodal Context Ho
       await hub.close();
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('auto-applies fine-grained mobile shell selectors for /mobile when assertSelectors is omitted', () => {
+    const mobileUrl = ['http:', '', '127.0.0.1:3777', 'mobile'].join('/');
+    const desktopUrl = ['http:', '', '127.0.0.1:3777', ''].join('/');
+
+    const inferred = resolveDefaultAssertSelectors(mobileUrl, []);
+    assert.deepEqual(inferred, [...MOBILE_VISUAL_VERIFY_SELECTORS.shell]);
+    assert.ok(inferred.includes('[data-testid="mobile-tab-writes"]'));
+    assert.ok(inferred.includes('[data-testid="mobile-tab-deliveries"]'));
+    assert.ok(inferred.includes('[data-testid="mobile-tab-digests"]'));
+    assert.ok(inferred.includes('[data-testid="mobile-switch-desktop"]'));
+
+    // Explicit selectors always override defaults
+    const custom = resolveDefaultAssertSelectors(mobileUrl, ['[data-testid="mobile-write-approve"]']);
+    assert.deepEqual(custom, ['[data-testid="mobile-write-approve"]']);
+
+    // Non-mobile routes remain empty unless explicitly configured
+    assert.deepEqual(resolveDefaultAssertSelectors(desktopUrl, []), []);
   });
 });

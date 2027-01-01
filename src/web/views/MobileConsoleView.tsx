@@ -183,19 +183,29 @@ export function MobileConsoleView() {
         : 'bg-danger';
 
   return (
-    <div className="min-h-screen flex flex-col bg-canvas text-fg">
-      <header className="sticky top-0 z-20 flex items-center justify-between px-4 h-13 border-b border-line bg-surface/85 backdrop-blur-xl">
+    <div data-testid="mobile-console" className="min-h-screen flex flex-col bg-canvas text-fg">
+      <header
+        data-testid="mobile-header"
+        className="sticky top-0 z-20 flex items-center justify-between px-4 h-13 border-b border-line bg-surface/85 backdrop-blur-xl"
+      >
         <div className="flex items-center gap-2.5">
           <img src="/logo.png" alt="AgentBridge" className="w-6 h-6 rounded-md ring-1 ring-inset ring-white/10" />
           <span className="text-sm font-semibold tracking-tight text-fg">移动审批台</span>
-          <span className={`w-2 h-2 rounded-full ${sseDot}`} />
+          <span data-testid="mobile-sse-dot" data-sse-status={sseStatus} className={`w-2 h-2 rounded-full ${sseDot}`} />
         </div>
         <div className="flex items-center gap-2">
-          <button type="button" onClick={toggleTheme} aria-label="切换主题" className="btn btn-secondary btn-icon h-9 w-9">
+          <button
+            type="button"
+            data-testid="mobile-theme-toggle"
+            onClick={toggleTheme}
+            aria-label="切换主题"
+            className="btn btn-secondary btn-icon h-9 w-9"
+          >
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
           <button
             type="button"
+            data-testid="mobile-switch-desktop"
             onClick={() => {
               try {
                 window.history.replaceState(null, '', '/');
@@ -210,9 +220,17 @@ export function MobileConsoleView() {
       </header>
 
       <div className="p-3 border-b border-line bg-surface/60">
-        <div className="grid grid-cols-3 gap-1 rounded-xl bg-elevated p-1 max-w-2xl mx-auto">
+        <div
+          role="tablist"
+          aria-label="移动审批台导航"
+          data-testid="mobile-tablist"
+          className="grid grid-cols-3 gap-1 rounded-xl bg-elevated p-1 max-w-2xl mx-auto"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === 'writes'}
+            data-testid="mobile-tab-writes"
             onClick={() => setTab('writes')}
             className={`h-9 rounded-lg text-xs font-medium transition-all tabular-nums ${
               tab === 'writes' ? 'bg-surface text-fg shadow-card' : 'text-fg-muted'
@@ -222,6 +240,9 @@ export function MobileConsoleView() {
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === 'deliveries'}
+            data-testid="mobile-tab-deliveries"
             onClick={() => {
               setTab('deliveries');
               void loadDeliveryQueue();
@@ -234,6 +255,9 @@ export function MobileConsoleView() {
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === 'digests'}
+            data-testid="mobile-tab-digests"
             onClick={() => setTab('digests')}
             className={`h-9 rounded-lg text-xs font-medium transition-all tabular-nums ${
               tab === 'digests' ? 'bg-surface text-fg shadow-card' : 'text-fg-muted'
@@ -244,24 +268,36 @@ export function MobileConsoleView() {
         </div>
       </div>
 
-      <main className="flex-1 p-3.5 space-y-3.5 max-w-2xl w-full mx-auto">
+      <main data-testid="mobile-main" className="flex-1 p-3.5 space-y-3.5 max-w-2xl w-full mx-auto">
         {tab === 'writes' && (
           <>
             {pendingWrites.length === 0 ? (
-              <div className="py-12 text-center text-xs text-fg-muted">暂无待审批写入</div>
+              <div data-testid="mobile-writes-empty" className="py-12 text-center text-xs text-fg-muted">
+                暂无待审批写入
+              </div>
             ) : (
               pendingWrites.map((w) => (
-                <div key={w.id} className="card p-4 space-y-3">
+                <div key={w.id} data-testid="mobile-write-card" className="card p-4 space-y-3">
                   <div className="font-mono text-ui font-semibold text-fg break-all">{w.targetPath}</div>
                   <div className="text-xs text-fg-muted font-mono tabular-nums">
                     @{w.requestedBy} · {w.kind} · {formatBytes(w.sizeBytes)}
                   </div>
                   <DiffViewer diff={w.diff} compact />
                   <div className="grid grid-cols-2 gap-2.5 pt-1">
-                    <button type="button" onClick={() => doApprove(w)} className="btn btn-primary h-10">
+                    <button
+                      type="button"
+                      data-testid="mobile-write-approve"
+                      onClick={() => doApprove(w)}
+                      className="btn btn-primary h-10"
+                    >
                       <Check className="w-4 h-4" /> 批准落盘
                     </button>
-                    <button type="button" onClick={() => doReject(w)} className="btn btn-danger h-10">
+                    <button
+                      type="button"
+                      data-testid="mobile-write-reject"
+                      onClick={() => doReject(w)}
+                      className="btn btn-danger h-10"
+                    >
                       <X className="w-4 h-4" /> 拒绝
                     </button>
                   </div>
@@ -273,7 +309,7 @@ export function MobileConsoleView() {
               <div className="pt-2 space-y-2.5">
                 <div className="section-label px-1">近期已落盘（支持安全回滚）</div>
                 {recentApplied.map((w) => (
-                  <div key={w.id} className="card p-3.5 flex items-center justify-between gap-2.5">
+                  <div key={w.id} data-testid="mobile-applied-card" className="card p-3.5 flex items-center justify-between gap-2.5">
                     <div className="min-w-0">
                       <div className="font-mono text-ui text-fg truncate">{w.targetPath.split(/[\\/]/).pop()}</div>
                       <div className="text-xs text-fg-muted font-mono tabular-nums">
@@ -282,6 +318,7 @@ export function MobileConsoleView() {
                     </div>
                     <button
                       type="button"
+                      data-testid="mobile-write-rollback"
                       onClick={() => doRollback(w)}
                       className="btn btn-secondary h-9 text-warning border-warning/35 shrink-0"
                     >
@@ -298,16 +335,24 @@ export function MobileConsoleView() {
           <div className="space-y-3.5">
             <div className="flex items-center justify-between px-0.5">
               <span className="section-label">隔离 Worktree 交付审批队列</span>
-              <button type="button" onClick={() => void loadDeliveryQueue()} disabled={loadingQueue} className="btn btn-secondary btn-sm">
+              <button
+                type="button"
+                data-testid="mobile-deliveries-refresh"
+                onClick={() => void loadDeliveryQueue()}
+                disabled={loadingQueue}
+                className="btn btn-secondary btn-sm"
+              >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingQueue ? 'animate-spin' : ''}`} /> 刷新
               </button>
             </div>
 
             {queue.length === 0 ? (
-              <div className="py-12 text-center text-xs text-fg-muted">暂无待审批的隔离 Worktree 分支</div>
+              <div data-testid="mobile-deliveries-empty" className="py-12 text-center text-xs text-fg-muted">
+                暂无待审批的隔离 Worktree 分支
+              </div>
             ) : (
               queue.map((item) => (
-                <div key={item.sessionId} className="card p-4 space-y-3">
+                <div key={item.sessionId} data-testid="mobile-delivery-card" className="card p-4 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-fg">{item.title}</div>
@@ -359,6 +404,7 @@ export function MobileConsoleView() {
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
                     <button
                       type="button"
+                      data-testid="mobile-delivery-merge"
                       disabled={Boolean(item.diff?.hasConflicts)}
                       onClick={() => doMergeWorktree(item)}
                       className="btn btn-primary h-10"
@@ -367,6 +413,7 @@ export function MobileConsoleView() {
                     </button>
                     <button
                       type="button"
+                      data-testid="mobile-delivery-keep"
                       onClick={() =>
                         pushToast({
                           level: 'info',
@@ -377,7 +424,12 @@ export function MobileConsoleView() {
                     >
                       保留分支待桌面处理
                     </button>
-                    <button type="button" onClick={() => doDiscardWorktree(item)} className="btn btn-danger h-10">
+                    <button
+                      type="button"
+                      data-testid="mobile-delivery-discard"
+                      onClick={() => doDiscardWorktree(item)}
+                      className="btn btn-danger h-10"
+                    >
                       <Trash2 className="w-4 h-4" /> 丢弃 Worktree
                     </button>
                   </div>
@@ -390,12 +442,14 @@ export function MobileConsoleView() {
         {tab === 'digests' && (
           <div className="space-y-3">
             {sessions.filter((s) => s.digest).length === 0 ? (
-              <div className="py-12 text-center text-xs text-fg-muted">暂无已生成的会话终局摘要</div>
+              <div data-testid="mobile-digests-empty" className="py-12 text-center text-xs text-fg-muted">
+                暂无已生成的会话终局摘要
+              </div>
             ) : (
               sessions
                 .filter((s) => s.digest)
                 .map((s) => (
-                  <div key={s.id} className="card p-4 space-y-2.5 text-ui">
+                  <div key={s.id} data-testid="mobile-digest-card" className="card p-4 space-y-2.5 text-ui">
                     <div className="font-semibold text-sm text-fg">{s.title}</div>
                     <div className="text-xs font-mono tabular-nums text-fg-muted">
                       {s.currentRound}/{s.maxRounds} 轮 · {s.status}

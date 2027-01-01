@@ -62,6 +62,7 @@ def main() -> int:
                     continue
                 try:
                     loc = page.locator(sel_str)
+                    loc.first.wait_for(state="visible", timeout=min(3000, args.timeout_ms))
                     if loc.count() == 0 or not loc.first.is_visible():
                         missing_selectors.append(sel_str)
                 except Exception:

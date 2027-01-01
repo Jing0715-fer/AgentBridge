@@ -40,6 +40,46 @@ export interface RunVisualVerifyOptions {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
+/**
+ * Built-in fine-grained DOM selector presets for AgentBridge `/mobile` console.
+ * Automatically applied when a Visual Verify run targets `/mobile` without explicit assertSelectors.
+ */
+export const MOBILE_VISUAL_VERIFY_SELECTORS = {
+  shell: [
+    '[data-testid="mobile-console"]',
+    '[data-testid="mobile-header"]',
+    '[data-testid="mobile-sse-dot"]',
+    '[data-testid="mobile-theme-toggle"]',
+    '[data-testid="mobile-switch-desktop"]',
+    '[data-testid="mobile-tablist"]',
+    '[data-testid="mobile-tab-writes"]',
+    '[data-testid="mobile-tab-deliveries"]',
+    '[data-testid="mobile-tab-digests"]',
+    '[data-testid="mobile-main"]',
+  ],
+  emptyWrites: ['[data-testid="mobile-writes-empty"]'],
+  populatedWrites: [
+    '[data-testid="mobile-write-card"]',
+    '[data-testid="mobile-write-approve"]',
+    '[data-testid="mobile-write-reject"]',
+  ],
+  populatedDigests: ['[data-testid="mobile-digest-card"]'],
+} as const;
+
+export function resolveDefaultAssertSelectors(url: string, configured?: string[]): string[] {
+  const explicit = (configured || []).map((s) => s.trim()).filter(Boolean);
+  if (explicit.length > 0) return explicit;
+  try {
+    const pathname = new URL(url).pathname.replace(/\/+$/, '') || '/';
+    if (pathname === '/mobile') {
+      return [...MOBILE_VISUAL_VERIFY_SELECTORS.shell];
+    }
+  } catch {
+    // URL validation happens separately
+  }
+  return [];
+}
+
 export function validateVisualVerifyUrl(rawUrl: string): { ok: true; url: string } | { ok: false; error: string } {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return { ok: false, error: 'Visual Verify URL 不能为空' };
@@ -122,6 +162,8 @@ export async function runVisualVerifyGate(opts: RunVisualVerifyOptions): Promise
   const screenshotFile = path.join(artifactsDir, `${runId}.png`);
   const startedAt = Date.now();
 
+  const effectiveSelectors = resolveDefaultAssertSelectors(urlCheck.url, parsedCfg.assertSelectors);
+
   let probe: VisualVerifyProbeResult;
   if (opts.probeOverride) {
     probe = await opts.probeOverride({
@@ -129,7 +171,7 @@ export async function runVisualVerifyGate(opts: RunVisualVerifyOptions): Promise
       width: parsedCfg.viewportWidth,
       height: parsedCfg.viewportHeight,
       outPath: screenshotFile,
-      assertSelectors: parsedCfg.assertSelectors,
+      assertSelectors: effectiveSelectors,
     });
   } else {
     const pyBin = resolvePlaywrightPythonBin(parsedCfg.pythonBin);
@@ -146,7 +188,7 @@ export async function runVisualVerifyGate(opts: RunVisualVerifyOptions): Promise
         '--out',
         screenshotFile,
         '--selectors-json',
-        JSON.stringify(parsedCfg.assertSelectors || []),
+        JSON.stringify(effectiveSelectors),
         '--wait-ms',
         String(parsedCfg.waitAfterLoadMs),
         '--timeout-ms',
