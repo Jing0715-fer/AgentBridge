@@ -41,14 +41,17 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Production build
+        run: npm run build
+
       - name: Unit tests
         run: npm test
 
       - name: E2E tests
         run: npm run test:e2e
 
-      - name: Production build
-        run: npm run build
+      - name: Self-dogfood ROI & risk benchmark
+        run: node scripts/dogfood-bench.mjs
 
       - name: Check portable Playwright environment
         run: python scripts/check-playwright.py
