@@ -10,6 +10,7 @@ import { parseOrchestrationDirectives } from './directive-parser.js';
 import { buildSessionDigest } from './digest-adr.js';
 import { recordStateTransition } from './state-machine.js';
 import type { OrchestrationStrategy } from './strategies/types.js';
+import { buildVisualVerifyMultimodalFeedback, executeVisualVerification } from './verification-gate.js';
 
 const BLIND_BATCH_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -524,6 +525,73 @@ export class SessionTurnRunner {
           this.finalizeSession(latest, '达到轮数上限（验证未通过）');
         }
         return true;
+      }
+
+      // v3.2: Optional Playwright Visual Verify Gate Plugin after CLI verification passes
+      if (outcome.status === 'passed' && latest.visualVerify?.enabled && latest.visualVerify.url.trim()) {
+        try {
+          const vRun = await executeVisualVerification({
+            sessionId: latest.id,
+            dataDir: store.dataDir,
+            config: latest.visualVerify,
+            signal: ctrl.signal,
+          });
+          store.addVisualVerifyRun(vRun);
+          sse.broadcast('visual_verify_completed', vRun);
+          createAndRouteMessage({
+            channelId: latest.channelId,
+            sessionId: latest.id,
+            senderId: 'you',
+            content: buildVisualVerifyMultimodalFeedback(vRun),
+            sourceTransport: 'system-banner',
+            bypassRateLimit: true,
+          });
+          if (!vRun.ok) {
+            const snap = store.addFailureSnapshot({
+              sessionId: latest.id,
+              round: latest.currentRound,
+              reason: vRun.summary,
+              gitHead: latest.worktree?.baseCommit || null,
+              dirtyDiff: '',
+              verifyRunId: run.id,
+              errorSignature: `visual_${vRun.id}`,
+              errorExcerpt: buildVisualVerifyMultimodalFeedback(vRun),
+            });
+            const tr = store.addTrace({
+              level: 'warn',
+              sessionId: latest.id,
+              messageId: null,
+              senderId: 'visual-verify-gate',
+              targetId: snap.id,
+              summary: `视觉门禁拦截：${vRun.summary} (snapshot=${snap.id})`,
+            });
+            sse.broadcast('trace', tr);
+            if (latest.requireVerifyBeforeConsensus) {
+              latest.consensusVotes = [];
+              latest.status = 'running';
+              recordStateTransition(store, latest, 'running', '视觉验证门禁失败，打回多模态修复');
+              latest.updatedAt = nowIso();
+              store.upsertSession(latest);
+              sse.broadcast('session_updated', latest);
+              if (latest.currentRound < latest.maxRounds) {
+                this.scheduleNextTurn(latest.id, capturedEpoch, undefined, nextForcedSpeaker);
+              } else {
+                this.finalizeSession(latest, '达到轮数上限（视觉验证未通过）');
+              }
+              return true;
+            }
+          }
+        } catch (vErr) {
+          const tr = store.addTrace({
+            level: 'warn',
+            sessionId: latest.id,
+            messageId: null,
+            senderId: 'visual-verify-gate',
+            targetId: null,
+            summary: `视觉门禁执行异常（已跳过阻断）：${vErr instanceof Error ? vErr.message : String(vErr)}`,
+          });
+          sse.broadcast('trace', tr);
+        }
       }
 
       const stillConsensus = latest.consensusVotes.length >= quorum;

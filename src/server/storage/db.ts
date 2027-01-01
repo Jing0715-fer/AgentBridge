@@ -29,6 +29,9 @@ import {
   type TriggerRule,
   type TurnTelemetry,
   type VerificationRun,
+  VisualVerifyConfigSchema,
+  type VisualVerifyConfig,
+  type VisualVerifyRun,
   type Watchdog,
   type WriteProposal,
 } from '../../shared/schemas.js';
@@ -460,6 +463,27 @@ CREATE TABLE IF NOT EXISTS pitfall_entries (
 );
 
 CREATE INDEX IF NOT EXISTS idx_pitfall_repo ON pitfall_entries(repo_key, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS visual_verify_runs (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  viewport_width INTEGER NOT NULL,
+  viewport_height INTEGER NOT NULL,
+  ok INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL,
+  screenshot_path TEXT,
+  console_errors_json TEXT NOT NULL,
+  page_errors_json TEXT NOT NULL,
+  missing_selectors_json TEXT NOT NULL,
+  horizontal_overflow_px INTEGER NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL DEFAULT '',
+  reviewer_prompt TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL,
+  FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_visual_verif_session ON visual_verify_runs(session_id, at DESC);
 `;
 
 export function createDefaultConfig(defaultWorkspace = process.cwd()): HubConfig {
@@ -550,6 +574,9 @@ export class AgentBridgeStore {
     }
     if (!existing.has('budget_policy_json')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN budget_policy_json TEXT');
+    }
+    if (!existing.has('visual_verify_json')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN visual_verify_json TEXT');
     }
   }
 
@@ -938,6 +965,11 @@ export class AgentBridgeStore {
       budgetPolicy: BudgetPolicySchema.parse(
         safeJsonParse<Partial<BudgetPolicy>>(r.budget_policy_json as string, DEFAULT_BUDGET_POLICY)
       ),
+      visualVerify: r.visual_verify_json
+        ? VisualVerifyConfigSchema.parse(
+            safeJsonParse<Partial<VisualVerifyConfig>>(r.visual_verify_json as string, { enabled: false })
+          )
+        : null,
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     };
@@ -968,8 +1000,8 @@ export class AgentBridgeStore {
           provider_threads_json, gemini_conversation_url, gemini_prompt_injected_at,
           agent_cursors_json, active_blind_batch_json, last_auto_verify_fingerprint,
           forked_from_session_id, forked_at_message_id, digest_json,
-          isolation_mode, worktree_json, budget_policy_json, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          isolation_mode, worktree_json, budget_policy_json, visual_verify_json, created_at, updated_at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           auto_title = excluded.auto_title,
@@ -1009,6 +1041,7 @@ export class AgentBridgeStore {
           isolation_mode = excluded.isolation_mode,
           worktree_json = excluded.worktree_json,
           budget_policy_json = excluded.budget_policy_json,
+          visual_verify_json = excluded.visual_verify_json,
           updated_at = excluded.updated_at`
       )
       .run(
@@ -1051,6 +1084,7 @@ export class AgentBridgeStore {
         s.isolationMode || 'shared',
         s.worktree ? JSON.stringify(s.worktree) : null,
         JSON.stringify(budget),
+        s.visualVerify ? JSON.stringify(VisualVerifyConfigSchema.parse(s.visualVerify)) : null,
         s.createdAt,
         s.updatedAt
       );
@@ -2511,5 +2545,72 @@ export class AgentBridgeStore {
   deletePitfallEntry(id: string): boolean {
     const res = this.db.prepare('DELETE FROM pitfall_entries WHERE id = ?').run(id);
     return Number(res.changes || 0) > 0;
+  }
+
+  // ==================== v3.2: VISUAL VERIFY RUNS ====================
+
+  private mapVisualVerifyRow(r: Record<string, unknown>): VisualVerifyRun {
+    return {
+      id: String(r.id),
+      sessionId: String(r.session_id),
+      url: String(r.url),
+      viewport: {
+        width: Number(r.viewport_width || 1440),
+        height: Number(r.viewport_height || 900),
+      },
+      ok: Boolean(r.ok),
+      durationMs: Number(r.duration_ms || 0),
+      screenshotPath: r.screenshot_path ? String(r.screenshot_path) : null,
+      consoleErrors: safeJsonParse<string[]>(r.console_errors_json as string, []),
+      pageErrors: safeJsonParse<string[]>(r.page_errors_json as string, []),
+      missingSelectors: safeJsonParse<string[]>(r.missing_selectors_json as string, []),
+      horizontalOverflowPx: Number(r.horizontal_overflow_px || 0),
+      summary: String(r.summary || ''),
+      reviewerPrompt: String(r.reviewer_prompt || ''),
+      at: String(r.at),
+    };
+  }
+
+  addVisualVerifyRun(run: VisualVerifyRun): VisualVerifyRun {
+    this.db
+      .prepare(
+        `INSERT INTO visual_verify_runs(
+          id, session_id, url, viewport_width, viewport_height, ok, duration_ms,
+          screenshot_path, console_errors_json, page_errors_json, missing_selectors_json,
+          horizontal_overflow_px, summary, reviewer_prompt, at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        run.id,
+        run.sessionId,
+        run.url,
+        run.viewport.width,
+        run.viewport.height,
+        run.ok ? 1 : 0,
+        run.durationMs,
+        run.screenshotPath,
+        JSON.stringify(run.consoleErrors || []),
+        JSON.stringify(run.pageErrors || []),
+        JSON.stringify(run.missingSelectors || []),
+        run.horizontalOverflowPx,
+        run.summary,
+        run.reviewerPrompt,
+        run.at
+      );
+    return run;
+  }
+
+  listVisualVerifyRuns(sessionId: string, limit = 15): VisualVerifyRun[] {
+    const rows = this.db
+      .prepare('SELECT * FROM visual_verify_runs WHERE session_id = ? ORDER BY at DESC LIMIT ?')
+      .all(sessionId, Math.min(50, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapVisualVerifyRow(r));
+  }
+
+  getVisualVerifyRun(id: string): VisualVerifyRun | null {
+    const row = this.db.prepare('SELECT * FROM visual_verify_runs WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapVisualVerifyRow(row) : null;
   }
 }

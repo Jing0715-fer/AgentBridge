@@ -157,6 +157,9 @@ async function formatSessionBriefText(store: AgentBridgeStore, brief: SessionBri
     }
   }
 
+  const visualBlock = buildVisualVerifyBlock(store, sess);
+  if (visualBlock) lines.push(visualBlock);
+
   const ws = resolveSessionWorkspace(store, sess);
   if (ws) {
     const gitInfo = await getGitWorkspaceContext(ws);
@@ -191,6 +194,21 @@ async function formatSessionBriefText(store: AgentBridgeStore, brief: SessionBri
   }
 
   return lines.join('\n');
+}
+
+function buildVisualVerifyBlock(store: AgentBridgeStore, sess: Session): string {
+  const runs = store.listVisualVerifyRuns(sess.id, 1);
+  if (runs.length === 0) return '';
+  const latest = runs[0]!;
+  const status = latest.ok ? 'PASS' : 'FAIL';
+  const shotUrl = latest.screenshotPath ? `/api/sessions/${sess.id}/visual-verify/${latest.id}/screenshot` : '(无截图)';
+  return [
+    '- 最新 Visual Verify 视觉门禁结果:',
+    `  • ${latest.url} (${latest.viewport.width}x${latest.viewport.height}) → ${status} | ${latest.summary} | 截图: ${shotUrl}`,
+    latest.reviewerPrompt ? `  • 多模态验收指引: ${latest.reviewerPrompt}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 function buildRepoPitfallBlock(store: AgentBridgeStore, sess: Session): string {
@@ -250,20 +268,21 @@ export async function buildAgentContextPack(
 
   if (allBefore.length === 0) {
     const initialParts: string[] = [];
-    const pitfallBlock = buildRepoPitfallBlock(store, sess);
-    if (pitfallBlock) initialParts.push(`【会话背景摘要（跨轮次自动压缩）】\n${pitfallBlock}`);
+    const briefBits = [buildVisualVerifyBlock(store, sess), buildRepoPitfallBlock(store, sess)].filter(Boolean);
+    if (briefBits.length > 0) initialParts.push(`【会话背景摘要（跨轮次自动压缩）】\n${briefBits.join('\n')}`);
     const initialDiff = await buildLiveGitDiffSection(store, agentId, sess, 2000);
     if (initialDiff) initialParts.push(initialDiff);
     if (initialParts.length === 0) return { mode: 'empty', contextText: '', stats: emptyStats };
     const combined = initialParts.join('\n\n');
-    const mode = initialDiff && !pitfallBlock ? 'git_diff_only' : 'full_window';
+    const mode = initialDiff && briefBits.length === 0 ? 'git_diff_only' : 'full_window';
+    const hasBrief = briefBits.length > 0;
     return {
       mode,
       contextText: combined,
       stats: {
         ...emptyStats,
         mode,
-        hasBrief: Boolean(pitfallBlock),
+        hasBrief,
         hasGitDiff: Boolean(initialDiff),
         contextChars: combined.length,
         estimatedFullChars: combined.length,

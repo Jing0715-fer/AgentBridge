@@ -9,7 +9,7 @@
 | P2 · 安全与韧性短板 | `controlPlaneToken` 一键轮换 + 孤儿 Worktree 扫描清理 | Sprint 1 (`v3.2.0-rc.1`) | **已落地** |
 | P3 · 单位修复成本遥测 | `avgTokensPerGreenDelivery` + `circuitBreakerIntercepts` + `MonitorView` 看板 | Sprint 1 (`v3.2.0-rc.1`) | **已落地** |
 | P4 · 高频模板与浏览器门禁 | `SessionModal` 4 个一键工程模板 + `scripts/browser-smoke.py` 固化门禁 | Sprint 1 (`v3.2.0-rc.1`) | **已落地** |
-| P5 · 失败快照回放 / Pitfall 记忆 / Visual Verify | 失败轮次一键 Fork 重试、仓库级 Pitfall 经验库、Playwright 视觉门禁插件 | Sprint 2 (`v3.2.0`) | **设计就绪** |
+| P5 · 失败快照回放 / Pitfall 记忆 / Visual Verify | 失败轮次一键 Fork 重试、仓库级 Pitfall 经验库、Playwright 视觉门禁插件 | Sprint 2 (`v3.2.0`) | **已落地** |
 
 ---
 

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -9,6 +10,7 @@ import {
   ExecutionEngineSchema,
   IsolationModeSchema,
   SessionModeIdSchema,
+  VisualVerifyConfigSchema,
   type BlackboardPin,
   type Session,
 } from '../../shared/schemas.js';
@@ -17,7 +19,11 @@ import { buildSessionBrief } from '../context/context-engine.js';
 import type { WorktreeMergeStrategy } from '../git/worktree-manager.js';
 import { buildAdrProposalContent, buildSessionDigest } from '../orchestrator/digest-adr.js';
 import { deriveQuickTitle } from '../orchestrator/orchestrator.js';
-import { executeVerificationCommand } from '../orchestrator/verification-gate.js';
+import {
+  buildVisualVerifyMultimodalFeedback,
+  executeVerificationCommand,
+  executeVisualVerification,
+} from '../orchestrator/verification-gate.js';
 import { evaluateSessionBudget } from '../telemetry/metrics-budget.js';
 import { nowIso, uid } from '../utils/ids.js';
 
@@ -43,6 +49,7 @@ const CreateSessionSchema = z.object({
   cooldownSec: z.number().int().min(1).max(120).optional(),
   isolationMode: IsolationModeSchema.optional(),
   budgetPolicy: BudgetPolicySchema.partial().optional(),
+  visualVerify: VisualVerifyConfigSchema.partial().nullable().optional(),
   autoStart: z.boolean().optional(),
 });
 
@@ -123,6 +130,7 @@ export function createSessionRoutes(ctx: AppContext): Hono {
       isolationMode: body.isolationMode ?? 'shared',
       worktree: null,
       budgetPolicy: BudgetPolicySchema.parse({ ...DEFAULT_BUDGET_POLICY, ...(body.budgetPolicy || {}) }),
+      visualVerify: body.visualVerify ? VisualVerifyConfigSchema.parse(body.visualVerify) : null,
       createdAt: ts,
       updatedAt: ts,
     };
@@ -195,6 +203,11 @@ export function createSessionRoutes(ctx: AppContext): Hono {
     if (b.isolationMode !== undefined) sess.isolationMode = b.isolationMode;
     if (b.budgetPolicy !== undefined) {
       sess.budgetPolicy = BudgetPolicySchema.parse({ ...sess.budgetPolicy, ...b.budgetPolicy });
+    }
+    if (b.visualVerify !== undefined) {
+      sess.visualVerify = b.visualVerify
+        ? VisualVerifyConfigSchema.parse({ ...(sess.visualVerify || {}), ...b.visualVerify })
+        : null;
     }
 
     sess.updatedAt = nowIso();
@@ -498,6 +511,87 @@ export function createSessionRoutes(ctx: AppContext): Hono {
     return c.json({ session: forked, snapshot: snap, worktreeProvisioned }, 201);
   });
 
+  // ==================== v3.2: PLAYWRIGHT VISUAL VERIFY GATE ====================
+
+  app.get('/api/sessions/:id/visual-verify', (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const limit = Number(c.req.query('limit') || 15);
+    return c.json({ runs: ctx.store.listVisualVerifyRuns(sess.id, limit) });
+  });
+
+  app.post('/api/sessions/:id/visual-verify', async (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      url?: string;
+      viewportWidth?: number;
+      viewportHeight?: number;
+      assertSelectors?: string[];
+      forbidConsoleErrors?: boolean;
+      forbidHorizontalOverflow?: boolean;
+      waitAfterLoadMs?: number;
+      timeoutMs?: number;
+      pythonBin?: string;
+      postToTimeline?: boolean;
+    };
+    const effectiveUrl = (body.url || sess.visualVerify?.url || '').trim();
+    if (!effectiveUrl) return c.json({ error: '请提供要验收的本机页面地址' }, 400);
+
+    try {
+      const vRun = await executeVisualVerification({
+        sessionId: sess.id,
+        dataDir: ctx.store.dataDir,
+        config: {
+          ...(sess.visualVerify || {}),
+          ...body,
+          enabled: true,
+          url: effectiveUrl,
+        },
+      });
+      ctx.store.addVisualVerifyRun(vRun);
+      ctx.sse.broadcast('visual_verify_completed', vRun);
+
+      if (body.postToTimeline !== false) {
+        ctx.orchestrator.createAndRouteMessage({
+          channelId: sess.channelId,
+          sessionId: sess.id,
+          senderId: 'you',
+          content: buildVisualVerifyMultimodalFeedback(vRun),
+          sourceTransport: 'system-banner',
+          bypassRateLimit: true,
+        });
+      }
+
+      return c.json(vRun, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.get('/api/sessions/:id/visual-verify/:runId/screenshot', (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const run = ctx.store.getVisualVerifyRun(c.req.param('runId'));
+    if (!run || run.sessionId !== sess.id || !run.screenshotPath) {
+      return c.json({ error: 'Visual verify screenshot not found' }, 404);
+    }
+    const artifactsRoot = path.resolve(ctx.store.dataDir, 'visual-artifacts');
+    const resolved = path.resolve(run.screenshotPath);
+    if (!resolved.startsWith(artifactsRoot + path.sep) || !fs.existsSync(resolved)) {
+      return c.json({ error: 'Screenshot file unavailable' }, 404);
+    }
+    const buf = fs.readFileSync(resolved);
+    return new Response(buf, {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'private, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
+
   app.post('/api/turns/:turnId/abort', (c) => {
     const ok = ctx.orchestrator.abortTurn(c.req.param('turnId'));
     return c.json({ ok, activeTurns: ctx.activeTurns.list() }, ok ? 200 : 404);
@@ -518,6 +612,7 @@ export function createSessionRoutes(ctx: AppContext): Hono {
       brief,
       pinned: ctx.store.listBlackboardPins(sess.id),
       verificationRuns: ctx.store.listVerificationRuns(sess.id),
+      visualVerifyRuns: ctx.store.listVisualVerifyRuns(sess.id, 10),
       failureSnapshots: ctx.store.listFailureSnapshots(sess.id, 10),
       stateTransitions: ctx.store.listStateTransitions(sess.id),
       digest: sess.digest,

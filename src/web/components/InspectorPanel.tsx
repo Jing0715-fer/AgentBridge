@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   BookMarked,
   Bot,
+  Camera,
   CheckCircle2,
   ClipboardList,
   Pin,
@@ -18,6 +19,7 @@ import type {
   PitfallEntry,
   StateTransition,
   VerificationRun,
+  VisualVerifyRun,
 } from '@shared/schemas';
 import { apiFetch } from '@web/api/client';
 import { useAppStore } from '@web/store/useAppStore';
@@ -26,6 +28,7 @@ import { formatTimeShort } from '@web/utils/markdown';
 interface BlackboardPayload {
   pinned: BlackboardPin[];
   verificationRuns: VerificationRun[];
+  visualVerifyRuns?: VisualVerifyRun[];
   failureSnapshots?: FailureSnapshot[];
   stateTransitions: StateTransition[];
   workspaceLedger: LedgerEntry[];
@@ -53,6 +56,8 @@ export function InspectorPanel() {
   const [pinKind, setPinKind] = useState<'consensus' | 'constraint' | 'verification'>('consensus');
   const [verifyCmd, setVerifyCmd] = useState('');
   const [verifying, setVerifying] = useState(false);
+  const [visualUrl, setVisualUrl] = useState('');
+  const [visualVerifying, setVisualVerifying] = useState(false);
   const [ledgerTitle, setLedgerTitle] = useState('');
   const [ledgerSummary, setLedgerSummary] = useState('');
   const [healthMap, setHealthMap] = useState<
@@ -80,8 +85,9 @@ export function InspectorPanel() {
   useEffect(() => {
     if (activeSession) {
       setVerifyCmd(activeSession.autoVerifyCmd || '');
+      setVisualUrl(activeSession.visualVerify?.url || '');
     }
-  }, [activeSession?.id, activeSession?.autoVerifyCmd]);
+  }, [activeSession?.id, activeSession?.autoVerifyCmd, activeSession?.visualVerify?.url]);
 
   const checkAllProviders = async () => {
     setCheckingHealth(true);
@@ -379,6 +385,78 @@ export function InspectorPanel() {
                             </span>
                           </div>
                         ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* v3.2 Playwright Visual Verify Gate */}
+                <section className="card p-3 space-y-2.5">
+                  <div className="flex items-center gap-1.5 section-label">
+                    <Camera className="w-3.5 h-3.5 text-accent-text" />
+                    <span>视觉验证门禁 (Playwright Visual Verify)</span>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={visualUrl}
+                      onChange={(e) => setVisualUrl(e.target.value)}
+                      placeholder="本机页面地址 (如 localhost:5173/)"
+                      className="input h-7 text-xs font-mono flex-1 min-w-0"
+                    />
+                    <button
+                      type="button"
+                      disabled={visualVerifying || !visualUrl.trim()}
+                      onClick={async () => {
+                        if (!activeSessionId || !visualUrl.trim() || visualVerifying) return;
+                        setVisualVerifying(true);
+                        try {
+                          const res = await apiFetch<VisualVerifyRun>(`/api/sessions/${activeSessionId}/visual-verify`, {
+                            method: 'POST',
+                            body: JSON.stringify({ url: visualUrl.trim() }),
+                          });
+                          pushToast({
+                            level: res.ok ? 'success' : 'warn',
+                            message: res.ok ? '视觉门禁 PASS' : `视觉门禁 FAIL：${res.summary}`,
+                          });
+                          await loadBlackboard();
+                        } catch (err) {
+                          pushToast({ level: 'error', message: err instanceof Error ? err.message : '视觉验收失败' });
+                        } finally {
+                          setVisualVerifying(false);
+                        }
+                      }}
+                      className="btn btn-secondary btn-sm shrink-0"
+                    >
+                      {visualVerifying ? '截屏中' : '截屏验收'}
+                    </button>
+                  </div>
+                  {(bb?.visualVerifyRuns || []).length > 0 && (
+                    <div className="space-y-2">
+                      {(bb?.visualVerifyRuns || []).slice(0, 3).map((vr) => (
+                        <div key={vr.id} className="rounded-lg bg-elevated p-2 text-xs space-y-1.5 border border-line">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={vr.ok ? 'text-success font-medium' : 'text-danger font-medium'}>
+                              {vr.ok ? 'PASS' : 'FAIL'} · {vr.viewport.width}x{vr.viewport.height}
+                            </span>
+                            <span className="text-2xs font-mono text-fg-faint">{vr.durationMs}ms</span>
+                          </div>
+                          <div className="text-fg-2 leading-snug">{vr.summary}</div>
+                          {vr.screenshotPath && activeSessionId && (
+                            <a
+                              href={`/api/sessions/${activeSessionId}/visual-verify/${vr.id}/screenshot`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="block overflow-hidden rounded border border-line"
+                            >
+                              <img
+                                src={`/api/sessions/${activeSessionId}/visual-verify/${vr.id}/screenshot`}
+                                alt={vr.summary}
+                                className="w-full max-h-28 object-cover object-top"
+                                loading="lazy"
+                              />
+                            </a>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   )}
                 </section>

@@ -326,6 +326,41 @@ export const DEFAULT_BUDGET_POLICY: BudgetPolicy = {
   maxConsecutiveFailures: 3,
 };
 
+export const VisualVerifyConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  url: z.string().default(''),
+  viewportWidth: z.number().int().min(320).max(2560).default(1440),
+  viewportHeight: z.number().int().min(480).max(2160).default(900),
+  assertSelectors: z.array(z.string().min(1).max(200)).max(20).default([]),
+  forbidConsoleErrors: z.boolean().default(true),
+  forbidHorizontalOverflow: z.boolean().default(true),
+  waitAfterLoadMs: z.number().int().min(0).max(10_000).default(300),
+  timeoutMs: z.number().int().min(3_000).max(60_000).default(20_000),
+  pythonBin: z.string().default(''),
+});
+export type VisualVerifyConfig = z.infer<typeof VisualVerifyConfigSchema>;
+
+export const VisualVerifyRunSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  url: z.string(),
+  viewport: z.object({
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+  }),
+  ok: z.boolean(),
+  durationMs: z.number().int().nonnegative(),
+  screenshotPath: z.string().nullable().default(null),
+  consoleErrors: z.array(z.string()).default([]),
+  pageErrors: z.array(z.string()).default([]),
+  missingSelectors: z.array(z.string()).default([]),
+  horizontalOverflowPx: z.number().int().nonnegative().default(0),
+  summary: z.string().default(''),
+  reviewerPrompt: z.string().default(''),
+  at: z.string(),
+});
+export type VisualVerifyRun = z.infer<typeof VisualVerifyRunSchema>;
+
 export const SessionSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -375,6 +410,7 @@ export const SessionSchema = z.object({
   isolationMode: IsolationModeSchema.default('shared'),
   worktree: SessionWorktreeSchema.nullable().default(null),
   budgetPolicy: BudgetPolicySchema.default(DEFAULT_BUDGET_POLICY),
+  visualVerify: VisualVerifyConfigSchema.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

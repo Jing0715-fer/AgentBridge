@@ -26,7 +26,8 @@ export type SseEventName =
   | 'worktree_updated'
   | 'delivery_updated'
   | 'budget_exceeded'
-  | 'control_plane_updated';
+  | 'control_plane_updated'
+  | 'visual_verify_completed';
 
 export interface TurnStreamDeltaPayload {
   turnId: string;

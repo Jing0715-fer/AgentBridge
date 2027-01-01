@@ -69,3 +69,11 @@ export async function executeVerificationCommand(opts: RunVerifyOptions): Promis
     at: nowIso(),
   };
 }
+
+export {
+  runVisualVerifyGate as executeVisualVerification,
+  buildVisualVerifyMultimodalFeedback,
+  validateVisualVerifyUrl,
+  type RunVisualVerifyOptions,
+  type VisualVerifyProbeResult,
+} from './visual-verify-gate.js';
