@@ -27,7 +27,11 @@ import {
 } from '../security/policy.js';
 import { safeWebhookPost, validateOutboundUrl } from '../security/ssrf.js';
 import type { StoredAgent } from '../storage/db.js';
-import { buildEnhancedCollaborationMetrics, buildProviderParetoBenchmarks } from '../telemetry/metrics-budget.js';
+import {
+  buildEnhancedCollaborationMetrics,
+  buildProviderParetoBenchmarks,
+  recommendParetoProvider,
+} from '../telemetry/metrics-budget.js';
 import { discoverRepoAgentBridgeConfig } from '../control-plane/workspace-profile.js';
 import { defaultPortLeaseAllocator } from '../orchestrator/port-lease.js';
 import { normalizeWorkspaceKey, nowIso, uid } from '../utils/ids.js';
@@ -734,6 +738,13 @@ export function createOpsRoutes(ctx: AppContext): Hono {
   // v3.5: Provider Pareto Frontier Benchmarks
   app.get('/api/benchmarks/providers', (c) => {
     return c.json(buildProviderParetoBenchmarks(ctx.store));
+  });
+
+  // v3.6: Pareto Auto-Router Provider Recommendation
+  app.get('/api/orchestrator/recommend-provider', (c) => {
+    const raw = (c.req.query('candidates') || '').trim();
+    const candidates = raw ? raw.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    return c.json(recommendParetoProvider(ctx.store, candidates));
   });
 
   // v3.5: Workspace `.agentbridge.json` Auto-Discovery

@@ -56,6 +56,9 @@ jobs:
       - name: Provider Pareto benchmark
         run: node scripts/bench-history.mjs
 
+      - name: CI Regression Budget Gate
+        run: node scripts/check-regression-budget.mjs
+
       - name: Check portable Playwright environment
         run: python scripts/check-playwright.py
 

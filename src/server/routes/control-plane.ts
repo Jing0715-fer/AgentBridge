@@ -8,6 +8,7 @@ import {
 } from '../../shared/schemas.js';
 import type { AppContext } from '../app-context.js';
 import { parseGitHubWebhookPayload, verifyGitHubWebhookSignature } from '../control-plane/github-webhook.js';
+import { evaluateBlastRadius } from '../orchestrator/blast-radius-guard.js';
 import { nowIso, uid } from '../utils/ids.js';
 
 const RegisterWorkspaceSchema = z.object({
@@ -271,6 +272,17 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
       }
       if (item.diff?.hasConflicts) {
         skipped.push({ sessionId: item.sessionId, reason: '存在合并冲突' });
+        continue;
+      }
+      const guard = evaluateBlastRadius({
+        changedFiles: item.diff?.files?.map((f) => f.path) || [],
+        diffText: item.diff?.diffText || '',
+      });
+      if (!guard.ok) {
+        skipped.push({
+          sessionId: item.sessionId,
+          reason: `Blast-Radius 护栏拦截: ${guard.violations.map((v) => v.code).join(', ')}`,
+        });
         continue;
       }
       try {

@@ -72,6 +72,11 @@ export function DeliveryModal({
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<DeliveryPreview | null>(null);
   const [wtDiff, setWtDiff] = useState<WorktreeDiff | null>(null);
+  const [blastGuard, setBlastGuard] = useState<{
+    ok: boolean;
+    requiresApproval: boolean;
+    violations: Array<{ code: string; severity: string; message: string }>;
+  } | null>(null);
 
   const [commitMessage, setCommitMessage] = useState('');
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
@@ -98,6 +103,19 @@ export function DeliveryModal({
         setPrTitle(res.suggestedPrTitle);
         setPrBody(res.suggestedPrBody);
         setAllowUnverified(false);
+        try {
+          const br = await apiFetch<{
+            ok: boolean;
+            requiresApproval: boolean;
+            violations: Array<{ code: string; severity: string; message: string }>;
+          }>(`/api/sessions/${session.id}/blast-radius-check`, {
+            method: 'POST',
+            body: JSON.stringify({ changedFiles: res.changedFiles.map((f) => f.path) }),
+          });
+          setBlastGuard(br);
+        } catch {
+          setBlastGuard(null);
+        }
       } else if (session.worktree) {
         const diff = await apiFetch<WorktreeDiff>(`/api/sessions/${session.id}/worktree/diff`);
         setWtDiff(diff);
@@ -302,6 +320,33 @@ export function DeliveryModal({
             <div className="rounded-xl border border-danger/30 bg-danger/10 p-4 text-xs text-danger">{error}</div>
           ) : tab === 'deliver' && preview ? (
             <>
+              {blastGuard && (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-start justify-between gap-2 ${
+                    blastGuard.ok && !blastGuard.requiresApproval
+                      ? 'border-success/30 bg-success/10 text-success'
+                      : blastGuard.ok
+                        ? 'border-warning/30 bg-warning/10 text-warning'
+                        : 'border-danger/30 bg-danger/10 text-danger'
+                  }`}
+                >
+                  <div className="space-y-0.5">
+                    <div className="font-medium">
+                      Blast-Radius 护栏：
+                      {blastGuard.ok && !blastGuard.requiresApproval
+                        ? 'PASS（无敏感文件或越界改动）'
+                        : blastGuard.ok
+                          ? '需人工确认（涉及锁文件/敏感路径）'
+                          : 'BLOCKED（检测到高危违规或疑似弱化测试）'}
+                    </div>
+                    {blastGuard.violations.length > 0 && (
+                      <div className="text-2xs opacity-90">
+                        {blastGuard.violations.map((v) => v.message).join(' · ')}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
               <div className="card p-3.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   {preview.verified ? (

@@ -271,7 +271,33 @@ export function SessionModal() {
                 />
               </label>
               <label className="block space-y-1.5">
-                <span className="text-xs text-fg-2 font-medium">专属工作区路径（Project Space）</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-fg-2 font-medium">专属工作区路径（Project Space）</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const dir = workspaceDir.trim();
+                      if (!dir) return;
+                      try {
+                        const res = await apiFetch<{
+                          hasRepoConfig: boolean;
+                          config: { defaultVerifyCmd?: string };
+                        }>(`/api/workspaces/discover?repoDir=${encodeURIComponent(dir)}`);
+                        if (res.hasRepoConfig && res.config.defaultVerifyCmd) {
+                          setAutoVerifyCmd(res.config.defaultVerifyCmd);
+                          pushToast({ level: 'success', message: '已从 .agentbridge.json 载入默认验证配置' });
+                        } else {
+                          pushToast({ level: 'info', message: '该目录未发现 .agentbridge.json 配置文件' });
+                        }
+                      } catch {
+                        pushToast({ level: 'warn', message: '无法探测该工作区配置' });
+                      }
+                    }}
+                    className="text-2xs text-accent-text hover:underline cursor-pointer"
+                  >
+                    发现 .agentbridge.json
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={workspaceDir}

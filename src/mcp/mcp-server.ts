@@ -365,6 +365,47 @@ function buildToolsForProfile(cfg: McpCliConfig): Tool[] {
         required: ['prompt'],
       },
     },
+    {
+      name: 'bridge_session_replay',
+      description: 'Fetch structured chronological replay timeline and KPIs for a session.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string' },
+        },
+        required: ['sessionId'],
+      },
+    },
+    {
+      name: 'bridge_provider_pareto',
+      description: 'Retrieve Provider Pareto Frontier benchmarks (Pass@1, avg tokens/turn, estimated USD).',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'bridge_blast_radius_check',
+      description: 'Run Pre-Commit Blast-Radius & Anti-Tampering Guard against a session worktree or explicit diff.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string' },
+          changedFiles: { type: 'array', items: { type: 'string' } },
+          diffText: { type: 'string' },
+        },
+        required: ['sessionId'],
+      },
+    },
+    {
+      name: 'bridge_pitfalls_sync_all',
+      description: 'Broadcast sanitized high-value Pitfall memory entries across registered workspaces.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sourceWorkspaceDir: { type: 'string' },
+          targetWorkspaceDirs: { type: 'array', items: { type: 'string' } },
+          minHitCount: { type: 'number' },
+        },
+      },
+    },
   ];
 
   if (cfg.profile === 'read_only') return readOnlyTools;
@@ -648,6 +689,27 @@ async function executeToolCall(cfg: McpCliConfig, name: string, args: Record<str
           requestedBy: cfg.agent,
         },
         timeoutMs: Math.min(Number(args.timeoutMs) || 900_000, 1_800_000) + 30_000,
+      });
+    case 'bridge_session_replay':
+      return hubRequest(cfg, `/api/sessions/${encodeURIComponent(args.sessionId)}/replay`);
+    case 'bridge_provider_pareto':
+      return hubRequest(cfg, '/api/benchmarks/providers');
+    case 'bridge_blast_radius_check':
+      return hubRequest(cfg, `/api/sessions/${encodeURIComponent(args.sessionId)}/blast-radius-check`, {
+        method: 'POST',
+        body: {
+          changedFiles: args.changedFiles,
+          diffText: args.diffText,
+        },
+      });
+    case 'bridge_pitfalls_sync_all':
+      return hubRequest(cfg, '/api/pitfalls/sync-all', {
+        method: 'POST',
+        body: {
+          sourceWorkspaceDir: args.sourceWorkspaceDir,
+          targetWorkspaceDirs: args.targetWorkspaceDirs,
+          minHitCount: args.minHitCount,
+        },
       });
     default:
       throw new Error(`Unknown tool: ${name}`);

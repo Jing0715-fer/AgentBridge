@@ -20,6 +20,11 @@ import { buildPrDraftPayload, createDraftPrViaGh, formatPrFeedbackPrompt } from 
 import type { WorktreeMergeStrategy } from '../git/worktree-manager.js';
 import { buildAdrProposalContent, buildSessionDigest } from '../orchestrator/digest-adr.js';
 import { evaluateBlastRadius, type BlastRadiusPolicy } from '../orchestrator/blast-radius-guard.js';
+import {
+  createSessionCheckpoint,
+  listSessionCheckpoints,
+  resumeSessionFromCheckpoint,
+} from '../orchestrator/checkpoint.js';
 import { deriveQuickTitle } from '../orchestrator/orchestrator.js';
 import { startManagedPreviewServer, type ManagedPreviewHandle } from '../orchestrator/preview-server.js';
 import { buildSessionReplay, renderReplayHtml } from '../orchestrator/replay-builder.js';
@@ -1061,6 +1066,46 @@ export function createSessionRoutes(ctx: AppContext): Hono {
       policy: body.policy,
     });
     return c.json(evaluation, evaluation.ok ? 200 : 422);
+  });
+
+  // v3.6: Session Checkpoint & Deterministic Resume State Machine
+  app.post('/api/sessions/:id/checkpoint', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { label?: string };
+    const cp = createSessionCheckpoint(ctx.store, c.req.param('id'), body.label);
+    if (!cp) return c.json({ error: 'Session not found' }, 404);
+    const tr = ctx.store.addTrace({
+      level: 'info',
+      sessionId: cp.sessionId,
+      messageId: null,
+      senderId: 'checkpoint',
+      targetId: cp.id,
+      summary: `已保存断点检查点 ${cp.id} (Round ${cp.round}${cp.gitHead ? ` · ${cp.gitHead.slice(0, 7)}` : ''})`,
+    });
+    ctx.sse.broadcast('trace', tr);
+    return c.json(cp, 201);
+  });
+
+  app.get('/api/sessions/:id/checkpoints', (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    return c.json({ checkpoints: listSessionCheckpoints(ctx.store, sess.id) });
+  });
+
+  app.post('/api/sessions/:id/resume-checkpoint', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { checkpointId?: string };
+    const resumed = resumeSessionFromCheckpoint(ctx.store, c.req.param('id'), body.checkpointId);
+    if (!resumed) return c.json({ error: '未找到可恢复的会话或检查点' }, 404);
+    const tr = ctx.store.addTrace({
+      level: 'info',
+      sessionId: resumed.session.id,
+      messageId: null,
+      senderId: 'checkpoint',
+      targetId: resumed.checkpoint.id,
+      summary: `已从检查点 ${resumed.checkpoint.id} 恢复会话 (Round ${resumed.checkpoint.round})`,
+    });
+    ctx.sse.broadcast('trace', tr);
+    ctx.sse.broadcast('session_updated', resumed.session);
+    return c.json({ ok: true, ...resumed });
   });
 
   return app;

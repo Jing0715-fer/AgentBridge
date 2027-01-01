@@ -34,12 +34,30 @@ export interface ProviderMetricsRow {
   successRate: number;
   passAt1Rate: number | null;
   avgTokensPerTurn: number;
+  estimatedUsd: number;
   paretoOptimal: boolean;
   p50LatencyMs: number;
   p95LatencyMs: number;
   contextSavingPct: number;
   totalTokens: number;
   estimatedTurns: number;
+}
+
+export const MODEL_PRICING_PER_1M_USD: Record<string, { input: number; output: number }> = {
+  gemini: { input: 0.35, output: 1.05 },
+  'gemini-cli': { input: 0.35, output: 1.05 },
+  'gemini-web': { input: 0.0, output: 0.0 },
+  codex: { input: 2.5, output: 10.0 },
+  'claude-code': { input: 3.0, output: 15.0 },
+  workbuddy: { input: 1.0, output: 3.0 },
+  'openai-compat': { input: 1.5, output: 4.5 },
+  default: { input: 1.0, output: 3.0 },
+};
+
+export function estimateUsdCost(providerId: string, inputTokens: number, outputTokens: number): number {
+  const rate = MODEL_PRICING_PER_1M_USD[providerId] || MODEL_PRICING_PER_1M_USD.default!;
+  const usd = (Math.max(0, inputTokens) / 1_000_000) * rate.input + (Math.max(0, outputTokens) / 1_000_000) * rate.output;
+  return Number(usd.toFixed(4));
 }
 
 /**
@@ -259,6 +277,9 @@ export function buildEnhancedCollaborationMetrics(store: AgentBridgeStore) {
         ? Math.round((verifiedTurns.filter((t) => t.verifyPassed).length / verifiedTurns.length) * 100)
         : null;
     const avgTokensPerTurn = turns > 0 ? Math.round(totalTokens / turns) : 0;
+    const totalInput = pTurns.reduce((a, t) => a + t.estInputTokens, 0);
+    const totalOutput = pTurns.reduce((a, t) => a + t.estOutputTokens, 0);
+    const estimatedUsd = estimateUsdCost(providerId, totalInput, totalOutput);
 
     return {
       providerId,
@@ -267,6 +288,7 @@ export function buildEnhancedCollaborationMetrics(store: AgentBridgeStore) {
       successRate: totalAttempts > 0 ? Math.round((turns / totalAttempts) * 100) : 100,
       passAt1Rate,
       avgTokensPerTurn,
+      estimatedUsd,
       paretoOptimal: false,
       p50LatencyMs: computePercentile(durations, 50),
       p95LatencyMs: computePercentile(durations, 95),
@@ -398,6 +420,7 @@ export function buildProviderParetoBenchmarks(store: AgentBridgeStore) {
     if (a.paretoOptimal !== b.paretoOptimal) return a.paretoOptimal ? -1 : 1;
     return (b.passAt1Rate ?? b.successRate) - (a.passAt1Rate ?? a.successRate);
   });
+  const totalEstimatedUsd = Number(metrics.byProvider.reduce((acc, p) => acc + p.estimatedUsd, 0).toFixed(4));
   return {
     generatedAt: new Date().toISOString(),
     paretoFrontier: providers.filter((p) => p.paretoOptimal).map((p) => p.providerId),
@@ -407,6 +430,34 @@ export function buildProviderParetoBenchmarks(store: AgentBridgeStore) {
       p50LatencyMs: metrics.summary.p50LatencyMs,
       p95LatencyMs: metrics.summary.p95LatencyMs,
       avgTokensPerGreenDelivery: metrics.summary.avgTokensPerGreenDelivery,
+      totalEstimatedUsd,
     },
+  };
+}
+
+export function recommendParetoProvider(store: AgentBridgeStore, candidateIds?: string[]) {
+  const bench = buildProviderParetoBenchmarks(store);
+  const filterSet =
+    Array.isArray(candidateIds) && candidateIds.length > 0 ? new Set(candidateIds.map((c) => c.trim())) : null;
+  const pool = bench.providers.filter((p) => p.turns > 0 && (!filterSet || filterSet.has(p.providerId)));
+  if (pool.length === 0) {
+    const fallback = candidateIds?.[0] || 'gemini';
+    return {
+      recommendedProviderId: fallback,
+      reason: '暂无足够历史遥测样本，回退默认 Provider',
+      candidates: [],
+    };
+  }
+  const ranked = [...pool].sort((a, b) => {
+    if (a.paretoOptimal !== b.paretoOptimal) return a.paretoOptimal ? -1 : 1;
+    const qDiff = (b.passAt1Rate ?? b.successRate) - (a.passAt1Rate ?? a.successRate);
+    if (qDiff !== 0) return qDiff;
+    return a.avgTokensPerTurn - b.avgTokensPerTurn;
+  });
+  const top = ranked[0]!;
+  return {
+    recommendedProviderId: top.providerId,
+    reason: `${top.paretoOptimal ? 'Pareto 最优' : '综合最优'} · 质量 ${top.passAt1Rate ?? top.successRate}% · 单轮 ${top.avgTokensPerTurn} tok · $${top.estimatedUsd}`,
+    candidates: ranked,
   };
 }

@@ -154,6 +154,24 @@ export function MonitorView() {
                         }}
                       />
                     </label>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const srcWs = summary?.config?.writePolicy?.defaultWorkspace || undefined;
+                          await apiFetch('/api/pitfalls/sync-all', {
+                            method: 'POST',
+                            body: JSON.stringify({ sourceWorkspaceDir: srcWs }),
+                          });
+                          await load();
+                        } catch {
+                          // ignore sync error
+                        }
+                      }}
+                      className="btn btn-secondary btn-xs"
+                    >
+                      跨仓同步 Pitfall
+                    </button>
                     <span className="section-label">Before / After</span>
                   </div>
                 </div>
