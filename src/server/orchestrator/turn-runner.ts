@@ -7,7 +7,7 @@ import { dispatchOutboundEvent } from '../control-plane/outbound-webhook.js';
 import { evaluateSessionBudget, recommendParetoProvider } from '../telemetry/metrics-budget.js';
 import { nowIso, uid } from '../utils/ids.js';
 import { computeVerifyErrorSignature, type AutoVerifyController } from './auto-verify-controller.js';
-import { createSessionCheckpoint } from './checkpoint.js';
+import { createSessionCheckpoint, resumeSessionFromCheckpoint } from './checkpoint.js';
 import { parseOrchestrationDirectives } from './directive-parser.js';
 import { buildSessionDigest } from './digest-adr.js';
 import { recordStateTransition } from './state-machine.js';
@@ -38,6 +38,7 @@ export interface TurnRunnerDeps {
 export class SessionTurnRunner {
   private readonly sessionTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly blindTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly failoverAttemptedEpoch = new Map<string, number>();
 
   constructor(private readonly deps: TurnRunnerDeps) {}
 
@@ -697,6 +698,49 @@ export class SessionTurnRunner {
     sess.consecutiveErrors += 1;
     const maxFailures = sess.budgetPolicy?.maxConsecutiveFailures ?? 3;
     if (sess.consecutiveErrors >= maxFailures || sess.stepOnly) {
+      // v3.8 Self-Healing Failover: auto-restore latest checkpoint & fail over to alternate Pareto provider once
+      const canAutoHeal = !sess.stepOnly && sess.consecutiveErrors >= maxFailures && this.failoverAttemptedEpoch.get(sess.id) !== sess.turnEpoch;
+      if (canAutoHeal) {
+        const altParticipants = sess.participants.filter((p) => p !== 'you' && p !== failedAgentId);
+        if (altParticipants.length > 0) {
+          let altSpeaker = altParticipants[0]!;
+          try {
+            const agents = store.listAgents();
+            const mapped = altParticipants
+              .map((h) => ({ h, ag: agents.find((a) => a.handle === h || a.id === h) }))
+              .filter((x) => Boolean(x.ag));
+            if (mapped.length > 0) {
+              const rec = recommendParetoProvider(store, mapped.map((x) => x.ag!.providerId));
+              const found = mapped.find((x) => x.ag!.providerId === rec.recommendedProviderId);
+              if (found) altSpeaker = found.h;
+            }
+          } catch {
+            // keep default altSpeaker
+          }
+          const restored = resumeSessionFromCheckpoint(store, sess.id);
+          const nextEpoch = sess.turnEpoch + 1;
+          this.failoverAttemptedEpoch.set(sess.id, nextEpoch);
+          sess.status = 'running';
+          sess.consecutiveErrors = 0;
+          sess.turnEpoch = nextEpoch;
+          sess.currentSpeaker = altSpeaker;
+          sess.updatedAt = nowIso();
+          store.upsertSession(sess);
+          const tr = store.addTrace({
+            level: 'warn',
+            sessionId: sess.id,
+            messageId: null,
+            senderId: 'self-heal',
+            targetId: altSpeaker,
+            summary: `自愈降级：@${failedAgentId} 连续失败 ${maxFailures} 次，已${restored ? `回滚检查点 ${restored.checkpoint.id} 并` : ''}切换至备选 @${altSpeaker}`,
+          });
+          sse.broadcast('trace', tr);
+          sse.broadcast('session_updated', sess);
+          this.scheduleNextTurn(sess.id, sess.turnEpoch, 500, altSpeaker);
+          return;
+        }
+      }
+
       recordStateTransition(store, sess, 'paused', `因 @${failedAgentId} 连续失败/单步失败暂停：${errorMsg.slice(0, 100)}`);
       sess.status = 'paused';
       sess.stepOnly = false;

@@ -7,7 +7,7 @@ import {
   listSessionCheckpoints,
   resumeSessionFromCheckpoint,
 } from '../orchestrator/checkpoint.js';
-import { buildDeliveryAttestation } from '../orchestrator/delivery-attestation.js';
+import { buildDeliveryAttestation, formatAttestationMarkdown } from '../orchestrator/delivery-attestation.js';
 import { buildSessionReplay, renderReplayHtml } from '../orchestrator/replay-builder.js';
 
 export function registerSessionAuditRoutes(app: Hono, ctx: AppContext): void {
@@ -132,5 +132,26 @@ export function registerSessionAuditRoutes(app: Hono, ctx: AppContext): void {
     const manifest = buildDeliveryAttestation(ctx.store, sess.id, { changedFiles, diffText });
     if (!manifest) return c.json({ error: 'Session not found' }, 404);
     return c.json(manifest);
+  });
+
+  // v3.8: Markdown PR Comment Attestation Summary
+  app.get('/api/sessions/:id/attestation.md', async (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.text('Session not found', 404);
+    let changedFiles: string[] | undefined;
+    let diffText: string | undefined;
+    if (sess.worktree) {
+      try {
+        const diff = await ctx.worktrees.getDiff(sess.id);
+        changedFiles = diff.files.map((f) => f.path);
+        diffText = diff.diffText || '';
+      } catch {
+        // ignore if worktree unavailable
+      }
+    }
+    const manifest = buildDeliveryAttestation(ctx.store, sess.id, { changedFiles, diffText });
+    if (!manifest) return c.text('Session not found', 404);
+    c.header('Content-Type', 'text/markdown; charset=utf-8');
+    return c.body(formatAttestationMarkdown(manifest));
   });
 }

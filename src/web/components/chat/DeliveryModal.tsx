@@ -77,6 +77,7 @@ export function DeliveryModal({
     requiresApproval: boolean;
     violations: Array<{ code: string; severity: string; message: string }>;
   } | null>(null);
+  const [attestation, setAttestation] = useState<{ sha256: string; payload: Record<string, unknown> } | null>(null);
 
   const [commitMessage, setCommitMessage] = useState('');
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
@@ -115,6 +116,14 @@ export function DeliveryModal({
           setBlastGuard(br);
         } catch {
           setBlastGuard(null);
+        }
+        try {
+          const att = await apiFetch<{ sha256: string; payload: Record<string, unknown> }>(
+            `/api/sessions/${session.id}/attestation`
+          );
+          setAttestation(att);
+        } catch {
+          setAttestation(null);
         }
       } else if (session.worktree) {
         const diff = await apiFetch<WorktreeDiff>(`/api/sessions/${session.id}/worktree/diff`);
@@ -344,6 +353,42 @@ export function DeliveryModal({
                         {blastGuard.violations.map((v) => v.message).join(' · ')}
                       </div>
                     )}
+                  </div>
+                </div>
+              )}
+              {attestation && (
+                <div className="rounded-xl border border-line bg-elevated/60 px-3.5 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-medium text-fg">SHA-256 交付证明</span>
+                    <code className="font-mono text-2xs text-accent-text truncate">
+                      {attestation.sha256.slice(0, 16)}…
+                    </code>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob([JSON.stringify(attestation, null, 2)], { type: 'application/json' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `attestation-${session.id}.json`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        pushToast({ level: 'success', message: '已导出 SHA-256 交付证明 JSON' });
+                      }}
+                      className="btn btn-secondary btn-xs"
+                    >
+                      导出 JSON
+                    </button>
+                    <a
+                      href={`/api/sessions/${session.id}/attestation.md`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-ghost btn-xs"
+                    >
+                      PR 摘要 (MD)
+                    </a>
                   </div>
                 </div>
               )}

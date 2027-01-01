@@ -110,3 +110,25 @@ export function buildDeliveryAttestation(
     sha256: computeAttestationDigest(payload),
   };
 }
+
+export function formatAttestationMarkdown(manifest: DeliveryAttestationManifest): string {
+  const p = manifest.payload;
+  const verifyBadge = p.verification.ok ? 'PASS' : 'UNVERIFIED / FAIL';
+  const blastBadge = p.blastRadius.ok ? 'PASS' : `BLOCKED (${p.blastRadius.violations.map((v) => v.code).join(', ')})`;
+  const budgetBadge = p.costLedger.budgetOk ? 'OK' : 'EXCEEDED';
+  return [
+    `### AgentBridge Delivery Attestation (\`${p.schemaVersion}\`)`,
+    '',
+    `| Field | Value |`,
+    `| :--- | :--- |`,
+    `| Session | \`${p.sessionId}\` (${p.title}) |`,
+    `| Branch / Commit | \`${p.branchName || 'n/a'}\` @ \`${p.commitSha ? p.commitSha.slice(0, 10) : 'uncommitted'}\` |`,
+    `| Verification Gate | **${verifyBadge}**${p.verification.command ? ` (\`${p.verification.command}\`)` : ''} |`,
+    `| Blast-Radius Guard | **${blastBadge}** (${p.blastRadius.changedFilesCount} files) |`,
+    `| FinOps Cost Ledger | **$${p.costLedger.estimatedUsd.toFixed(4)}** / $${p.costLedger.maxEstimatedUsd.toFixed(2)} (${p.costLedger.totalTokens.toLocaleString()} tok · ${budgetBadge}) |`,
+    `| Replay / Checkpoints | ${p.replaySummary.totalSteps} steps · ${p.replaySummary.checkpointCount} checkpoints |`,
+    `| Canonical SHA-256 | \`${manifest.sha256}\` |`,
+    '',
+    `> Verify offline: \`node scripts/verify-attestation.mjs attestation.json\``,
+  ].join('\n');
+}

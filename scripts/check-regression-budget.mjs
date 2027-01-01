@@ -1,21 +1,26 @@
 #!/usr/bin/env node
 /**
- * AgentBridge v3.7 CI Regression Budget Gate
+ * AgentBridge v3.8 CI Regression Budget & Baseline Diff Gate
  * Fails CI if:
- *  1. Main frontend entry JS bundle exceeds 450 kB
- *  2. dogfood-bench Silent Contract token saving drops below 50% or risk matrix < 4/4
+ *  1. Main frontend entry JS bundle exceeds 450 kB or grows > +20 kB vs scripts/bench-baseline.json
+ *  2. dogfood-bench Silent Contract token saving drops below 50% (or > 3% vs baseline) or risk matrix < 4/4
  *  3. bench-history Pareto frontier fails to identify gemini, includes dominated legacy-slow,
  *     or exceeds USD / p95 latency drift budgets
- *  4. Modularized governance/audit source modules exceed their size budget
+ *  4. Modularized governance/storage/UI source modules exceed their size budget
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const MAX_ENTRY_BUNDLE_KB = 450;
+const MAX_BUNDLE_DELTA_KB = 20;
 const MIN_SILENT_SAVING_PCT = 50;
+const MAX_SAVING_DROP_PCT = 3;
 const MAX_BENCH_USD = 0.5;
 const MAX_BENCH_P95_MS = 10_000;
+
+const baselinePath = path.resolve('scripts', 'bench-baseline.json');
+const baseline = fs.existsSync(baselinePath) ? JSON.parse(fs.readFileSync(baselinePath, 'utf8')) : null;
 
 const assetsDir = path.resolve('dist', 'public', 'assets');
 if (!fs.existsSync(assetsDir)) {
@@ -34,12 +39,23 @@ if (entryKb > MAX_ENTRY_BUNDLE_KB) {
   console.error(`Bundle regression: ${entryFiles[0]} is ${entryKb} kB (max ${MAX_ENTRY_BUNDLE_KB} kB)`);
   process.exit(1);
 }
+const entryBundleDeltaKb = baseline ? Number((entryKb - baseline.entryBundleKb).toFixed(2)) : 0;
+if (baseline && entryBundleDeltaKb > MAX_BUNDLE_DELTA_KB) {
+  console.error(`Bundle drift regression: +${entryBundleDeltaKb} kB vs baseline (max +${MAX_BUNDLE_DELTA_KB} kB)`);
+  process.exit(1);
+}
 
 const dogfoodOut = execFileSync(process.execPath, ['scripts/dogfood-bench.mjs'], { encoding: 'utf8' });
 const dogfood = JSON.parse(dogfoodOut);
 if (dogfood.silentContractTokenSavingPct < MIN_SILENT_SAVING_PCT) {
   console.error(
     `Silent Contract saving regression: ${dogfood.silentContractTokenSavingPct}% < ${MIN_SILENT_SAVING_PCT}%`
+  );
+  process.exit(1);
+}
+if (baseline && baseline.silentContractTokenSavingPct - dogfood.silentContractTokenSavingPct > MAX_SAVING_DROP_PCT) {
+  console.error(
+    `Silent Contract drift regression: ${dogfood.silentContractTokenSavingPct}% vs baseline ${baseline.silentContractTokenSavingPct}%`
   );
   process.exit(1);
 }
@@ -67,13 +83,19 @@ if (typeof pareto.summary?.p95LatencyMs === 'number' && pareto.summary.p95Latenc
   process.exit(1);
 }
 
-// v3.7 Modular Source Budget Gate
+// v3.8 Modular Source Budget Gate
 const MODULE_SIZE_LIMITS_KB = {
+  'src/server/storage/db.ts': 80,
+  'src/server/storage/db-control-plane.ts': 25,
+  'src/server/storage/db-telemetry.ts': 25,
   'src/server/routes/sessions.ts': 43,
   'src/server/routes/sessions-audit.ts': 25,
-  'src/server/storage/db-control-plane.ts': 25,
+  'src/server/routes/ops.ts': 35,
+  'src/server/routes/ops-benchmarks.ts': 15,
   'src/server/control-plane/outbound-webhook.ts': 25,
   'src/server/orchestrator/delivery-attestation.ts': 25,
+  'src/web/components/InspectorPanel.tsx': 35,
+  'src/web/components/CheckpointDrawer.tsx': 15,
 };
 const moduleSizesKb = {};
 for (const [relPath, maxKb] of Object.entries(MODULE_SIZE_LIMITS_KB)) {
@@ -96,6 +118,7 @@ console.log(
       ok: true,
       entryBundle: entryFiles[0],
       entryBundleKb: entryKb,
+      entryBundleDeltaKb,
       maxEntryBundleKb: MAX_ENTRY_BUNDLE_KB,
       silentContractTokenSavingPct: dogfood.silentContractTokenSavingPct,
       riskMatrixAccuracy: dogfood.riskMatrixAccuracy,

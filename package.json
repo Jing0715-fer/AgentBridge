@@ -1,6 +1,6 @@
 {
   "name": "agent-bridge-hub",
-  "version": "3.7.0",
+  "version": "3.8.0",
   "description": "Modern full-stack TypeScript multi-agent collaboration workbench & MCP hub bridging Gemini, Codex, WorkBuddy, Claude Code, and OpenAI-compatible agents safely.",
   "type": "module",
   "main": "server.js",

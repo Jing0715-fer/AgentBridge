@@ -7,21 +7,65 @@ import { formatBytes, formatTimeShort } from '@web/utils/markdown';
 export function MonitorView() {
   const [summary, setSummary] = useState<any>(null);
   const [metrics, setMetrics] = useState<any>(null);
+  const [webhooks, setWebhooks] = useState<Array<{ id: string; url: string; events: string[]; enabled: boolean }>>([]);
+  const [newWhUrl, setNewWhUrl] = useState('');
+  const [whStatus, setWhStatus] = useState('');
   const [loading, setLoading] = useState(true);
 
   const load = async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const [s, m] = await Promise.all([
+      const [s, m, wh] = await Promise.all([
         apiFetch('/api/monitor/summary', { signal }),
         apiFetch('/api/metrics/collaboration', { signal }),
+        apiFetch<{ webhooks: Array<{ id: string; url: string; events: string[]; enabled: boolean }> }>(
+          '/api/control-plane/outbound-webhooks',
+          { signal }
+        ).catch(() => ({ webhooks: [] })),
       ]);
       setSummary(s);
       setMetrics(m);
+      setWebhooks(wh.webhooks || []);
     } catch {
       // ignore abort
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleAddWebhook = async () => {
+    const url = newWhUrl.trim();
+    if (!url) return;
+    try {
+      await apiFetch('/api/control-plane/outbound-webhooks', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      });
+      setNewWhUrl('');
+      setWhStatus('已添加出站 Webhook 订阅');
+      await load();
+    } catch (err) {
+      setWhStatus(err instanceof Error ? err.message : '添加失败');
+    }
+  };
+
+  const handleDeleteWebhook = async (id: string) => {
+    try {
+      await apiFetch(`/api/control-plane/outbound-webhooks/${id}`, { method: 'DELETE' });
+      setWhStatus('已删除订阅');
+      await load();
+    } catch {}
+  };
+
+  const handleDryRunWebhooks = async () => {
+    try {
+      const res = await apiFetch<{ receipts: Array<{ ok: boolean }> }>('/api/control-plane/outbound-webhooks/test', {
+        method: 'POST',
+        body: JSON.stringify({ event: 'delivery.merged', dryRun: true }),
+      });
+      setWhStatus(`演练完成：已签名 ${res.receipts.length} 条回执 (dry-run)`);
+    } catch (err) {
+      setWhStatus(err instanceof Error ? err.message : '演练失败');
     }
   };
 
@@ -375,6 +419,66 @@ export function MonitorView() {
                     })}
                   </tbody>
                 </table>
+              </div>
+            </div>
+
+            {/* v3.8 Outbound Signed Webhook Bus */}
+            <div className="card overflow-hidden">
+              <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-ui font-semibold text-fg">出站 Webhook 治理总线 (HMAC-SHA256)</span>
+                  <span className="chip tone-neutral font-mono tabular-nums">{webhooks.length}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {whStatus && <span className="text-xs text-accent-text">{whStatus}</span>}
+                  <button
+                    type="button"
+                    onClick={() => void handleDryRunWebhooks()}
+                    disabled={webhooks.length === 0}
+                    className="btn btn-secondary btn-xs"
+                  >
+                    演练 (Dry-Run)
+                  </button>
+                </div>
+              </div>
+              <div className="p-4 space-y-3">
+                <div className="flex gap-2">
+                  <input
+                    value={newWhUrl}
+                    onChange={(e) => setNewWhUrl(e.target.value)}
+                    placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+                    className="input flex-1 text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleAddWebhook()}
+                    disabled={!newWhUrl.trim()}
+                    className="btn btn-primary btn-sm shrink-0"
+                  >
+                    添加订阅
+                  </button>
+                </div>
+                {webhooks.length === 0 ? (
+                  <div className="text-xs text-fg-muted">暂无出站订阅（支持 blast_radius.blocked / budget.exceeded / delivery.merged / session.completed）</div>
+                ) : (
+                  <div className="divide-y divide-line rounded-lg border border-line">
+                    {webhooks.map((w) => (
+                      <div key={w.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-mono text-fg truncate">{w.url}</div>
+                          <div className="text-2xs text-fg-faint mt-0.5">{w.events.join(' · ')}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteWebhook(w.id)}
+                          className="btn btn-ghost btn-xs text-danger shrink-0"
+                        >
+                          删除
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

@@ -473,3 +473,61 @@ export function recommendParetoProvider(store: AgentBridgeStore, candidateIds?: 
     candidates: ranked,
   };
 }
+
+export function buildCostAttribution(store: AgentBridgeStore) {
+  const sessions = store.listSessions();
+  const sessionMap = new Map(sessions.map((s) => [s.id, s]));
+  const turns = store.listTurnTelemetry({ limit: 5000 });
+
+  const byWorkspaceMap = new Map<string, { workspaceDir: string; turns: number; tokens: number; estimatedUsd: number }>();
+  const bySessionMap = new Map<string, { sessionId: string; title: string; turns: number; tokens: number; estimatedUsd: number }>();
+  const byProviderMap = new Map<string, { providerId: string; turns: number; tokens: number; estimatedUsd: number }>();
+
+  let totalEstimatedUsd = 0;
+  let totalTokens = 0;
+
+  for (const t of turns) {
+    const tokens = t.estInputTokens + t.estOutputTokens;
+    const usd = estimateUsdCost(t.providerId, t.estInputTokens, t.estOutputTokens);
+    totalTokens += tokens;
+    totalEstimatedUsd += usd;
+
+    const sess = t.sessionId ? sessionMap.get(t.sessionId) : undefined;
+    const ws = sess?.workspaceDir || '(unassigned)';
+    const wsRow = byWorkspaceMap.get(ws) || { workspaceDir: ws, turns: 0, tokens: 0, estimatedUsd: 0 };
+    wsRow.turns += 1;
+    wsRow.tokens += tokens;
+    wsRow.estimatedUsd = Number((wsRow.estimatedUsd + usd).toFixed(4));
+    byWorkspaceMap.set(ws, wsRow);
+
+    if (t.sessionId) {
+      const sRow = bySessionMap.get(t.sessionId) || {
+        sessionId: t.sessionId,
+        title: sess?.title || t.sessionId,
+        turns: 0,
+        tokens: 0,
+        estimatedUsd: 0,
+      };
+      sRow.turns += 1;
+      sRow.tokens += tokens;
+      sRow.estimatedUsd = Number((sRow.estimatedUsd + usd).toFixed(4));
+      bySessionMap.set(t.sessionId, sRow);
+    }
+
+    const pRow = byProviderMap.get(t.providerId) || { providerId: t.providerId, turns: 0, tokens: 0, estimatedUsd: 0 };
+    pRow.turns += 1;
+    pRow.tokens += tokens;
+    pRow.estimatedUsd = Number((pRow.estimatedUsd + usd).toFixed(4));
+    byProviderMap.set(t.providerId, pRow);
+  }
+
+  return {
+    generatedAt: new Date().toISOString(),
+    totalTurns: turns.length,
+    totalTokens,
+    totalEstimatedUsd: Number(totalEstimatedUsd.toFixed(4)),
+    byWorkspace: Array.from(byWorkspaceMap.values()).sort((a, b) => b.estimatedUsd - a.estimatedUsd),
+    bySession: Array.from(bySessionMap.values()).sort((a, b) => b.estimatedUsd - a.estimatedUsd).slice(0, 50),
+    byProvider: Array.from(byProviderMap.values()).sort((a, b) => b.estimatedUsd - a.estimatedUsd),
+  };
+}

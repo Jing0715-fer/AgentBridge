@@ -22,6 +22,7 @@ import type {
   VisualVerifyRun,
 } from '@shared/schemas';
 import { apiFetch } from '@web/api/client';
+import { CheckpointDrawer } from '@web/components/CheckpointDrawer';
 import { useAppStore } from '@web/store/useAppStore';
 import { formatTimeShort } from '@web/utils/markdown';
 
@@ -64,84 +65,6 @@ export function InspectorPanel() {
     Record<string, { online: boolean; version?: string | null; error?: string | null }>
   >({});
   const [checkingHealth, setCheckingHealth] = useState(false);
-  const [checkpoints, setCheckpoints] = useState<
-    Array<{ id: string; label: string; round: number; createdAt: string; gitHead?: string | null }>
-  >([]);
-  const [cpBusy, setCpBusy] = useState(false);
-
-  const loadCheckpoints = useCallback(async () => {
-    if (!activeSessionId) {
-      setCheckpoints([]);
-      return;
-    }
-    try {
-      const data = await apiFetch<{
-        checkpoints: Array<{ id: string; label: string; round: number; createdAt: string; gitHead?: string | null }>;
-      }>(`/api/sessions/${activeSessionId}/checkpoints`);
-      setCheckpoints(data.checkpoints || []);
-    } catch {
-      setCheckpoints([]);
-    }
-  }, [activeSessionId]);
-
-  useEffect(() => {
-    if (open && tab === 'traces') {
-      void loadCheckpoints();
-    }
-  }, [open, tab, activeSessionId, loadCheckpoints]);
-
-  const handleCreateCheckpoint = async () => {
-    if (!activeSessionId || cpBusy) return;
-    setCpBusy(true);
-    try {
-      await apiFetch(`/api/sessions/${activeSessionId}/checkpoint`, {
-        method: 'POST',
-        body: JSON.stringify({ label: `Manual R${activeSession?.currentRound ?? 0}` }),
-      });
-      pushToast({ level: 'success', message: '已保存会话检查点' });
-      await loadCheckpoints();
-    } catch (err) {
-      pushToast({ level: 'error', message: err instanceof Error ? err.message : '保存检查点失败' });
-    } finally {
-      setCpBusy(false);
-    }
-  };
-
-  const handleResumeCheckpoint = async (checkpointId: string) => {
-    if (!activeSessionId || cpBusy) return;
-    setCpBusy(true);
-    try {
-      await apiFetch(`/api/sessions/${activeSessionId}/resume-checkpoint`, {
-        method: 'POST',
-        body: JSON.stringify({ checkpointId }),
-      });
-      pushToast({ level: 'success', message: '已回滚并恢复到指定检查点' });
-    } catch (err) {
-      pushToast({ level: 'error', message: err instanceof Error ? err.message : '恢复检查点失败' });
-    } finally {
-      setCpBusy(false);
-    }
-  };
-
-  const handleForkCheckpoint = async (checkpointId: string) => {
-    if (!activeSessionId || cpBusy) return;
-    setCpBusy(true);
-    try {
-      const res = await apiFetch<{ forkedSession: { id: string; title: string } }>(
-        `/api/sessions/${activeSessionId}/fork-checkpoint`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ checkpointId }),
-        }
-      );
-      pushToast({ level: 'success', message: `已分叉新会话：${res.forkedSession.title}` });
-      setActiveSessionId(res.forkedSession.id);
-    } catch (err) {
-      pushToast({ level: 'error', message: err instanceof Error ? err.message : 'Fork 会话失败' });
-    } finally {
-      setCpBusy(false);
-    }
-  };
 
   const loadBlackboard = useCallback(async () => {
     if (!activeSessionId) {
@@ -329,59 +252,7 @@ export function InspectorPanel() {
                     打开回放报告 (HTML) →
                   </a>
                 </div>
-                <div className="rounded-lg border border-line bg-canvas/70 p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-2xs font-medium text-fg-2">检查点时间轴 ({checkpoints.length})</span>
-                    <button
-                      type="button"
-                      disabled={cpBusy}
-                      onClick={() => void handleCreateCheckpoint()}
-                      className="btn btn-secondary btn-xs"
-                    >
-                      {cpBusy ? '处理中...' : '+ 打点'}
-                    </button>
-                  </div>
-                  {checkpoints.length === 0 ? (
-                    <div className="text-2xs text-fg-faint">暂无检查点（执行轮次时会自动打点）</div>
-                  ) : (
-                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                      {checkpoints.slice(0, 6).map((cp) => (
-                        <div
-                          key={cp.id}
-                          className="flex items-center justify-between gap-1.5 rounded bg-elevated px-2 py-1.5 text-2xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate font-medium text-fg">{cp.label}</div>
-                            <div className="font-mono text-fg-faint">
-                              R{cp.round}
-                              {cp.gitHead ? ` · ${cp.gitHead.slice(0, 7)}` : ''}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              disabled={cpBusy}
-                              onClick={() => void handleResumeCheckpoint(cp.id)}
-                              className="px-1.5 py-0.5 rounded bg-surface hover:bg-hover text-fg-2 cursor-pointer"
-                              title="回滚并恢复到此检查点"
-                            >
-                              恢复
-                            </button>
-                            <button
-                              type="button"
-                              disabled={cpBusy}
-                              onClick={() => void handleForkCheckpoint(cp.id)}
-                              className="px-1.5 py-0.5 rounded bg-accent/15 hover:bg-accent/25 text-accent-text cursor-pointer"
-                              title="从此检查点分叉新会话"
-                            >
-                              Fork
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <CheckpointDrawer sessionId={activeSessionId} currentRound={activeSession?.currentRound ?? 0} />
               </>
             )}
             {traces.length === 0 ? (
