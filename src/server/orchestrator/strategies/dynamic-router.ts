@@ -5,7 +5,7 @@ export class DynamicRouterStrategy implements OrchestrationStrategy {
   readonly id = 'dynamic_router' as const;
 
   planNextTurn(ctx: StrategyContext): TurnDecision {
-    const { session, participants, nextRound, forcedSpeaker } = ctx;
+    const { session, participants, nextRound, forcedSpeaker, recommendedSpeaker } = ctx;
     if (session.currentRound >= session.maxRounds) {
       return { action: 'finalize', reason: `已达到设定轮数上限 (${session.maxRounds} 轮)` };
     }
@@ -13,10 +13,13 @@ export class DynamicRouterStrategy implements OrchestrationStrategy {
       return { action: 'pause', reason: '无有效非人工参与方' };
     }
 
+    const usedPareto = Boolean(!forcedSpeaker && recommendedSpeaker && participants.includes(recommendedSpeaker));
     const speaker =
       forcedSpeaker && participants.includes(forcedSpeaker)
         ? forcedSpeaker
-        : participants[(nextRound - 1) % participants.length]!;
+        : usedPareto
+          ? recommendedSpeaker!
+          : participants[(nextRound - 1) % participants.length]!;
 
     const topic = session.goal || session.title || '当前议题';
     const preset = getDebatePreset(session.debatePreset);
@@ -28,7 +31,7 @@ export class DynamicRouterStrategy implements OrchestrationStrategy {
       action: 'dispatch_single',
       speakers: [speaker],
       promptBySpeaker: { [speaker]: prompt },
-      reason: `动态路由派发给 @${speaker}`,
+      reason: usedPareto ? `Pareto 自动路由派发给 @${speaker}` : `动态路由派发给 @${speaker}`,
     };
   }
 

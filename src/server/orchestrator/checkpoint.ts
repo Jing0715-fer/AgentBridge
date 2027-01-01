@@ -107,3 +107,51 @@ export function resumeSessionFromCheckpoint(
 
   return { checkpoint: cp, session: sess };
 }
+
+export function forkSessionFromCheckpoint(
+  store: AgentBridgeStore,
+  sessionId: string,
+  checkpointId?: string,
+  customTitle?: string
+): { checkpoint: SessionCheckpoint; forkedSession: Session; copiedMessages: number } | null {
+  const sess = store.getSession(sessionId);
+  if (!sess) return null;
+  const list = listSessionCheckpoints(store, sessionId);
+  const cp = checkpointId ? list.find((c) => c.id === checkpointId) : list[0];
+  if (!cp) return null;
+
+  const now = nowIso();
+  const newId = uid('sess');
+  const forked: Session = {
+    ...sess,
+    id: newId,
+    title: (customTitle || `${sess.title} (Fork R${cp.round})`).trim().slice(0, 120),
+    status: 'idle',
+    currentRound: cp.round,
+    currentSpeaker: null,
+    turnEpoch: 0,
+    stepOnly: false,
+    consecutiveErrors: 0,
+    autoVerifyCmd: cp.autoVerifyCmd,
+    visualVerify: cp.visualVerify ? { ...cp.visualVerify } : null,
+    worktree: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.upsertSession(forked);
+
+  const msgs = store.listMessages({ sessionId: sess.id, limit: 500 });
+  let copiedMessages = 0;
+  for (const m of msgs) {
+    store.insertMessage({
+      ...m,
+      id: uid('msg'),
+      sessionId: forked.id,
+      deliveries: [],
+    });
+    copiedMessages += 1;
+    if (cp.lastMessageId && m.id === cp.lastMessageId) break;
+  }
+
+  return { checkpoint: cp, forkedSession: forked, copiedMessages };
+}

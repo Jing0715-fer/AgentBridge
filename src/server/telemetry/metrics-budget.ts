@@ -7,6 +7,8 @@ export interface BudgetEvaluation {
   usage: {
     totalDurationSec: number;
     totalTokens: number;
+    estimatedUsd: number;
+    usdUsagePct: number;
     consecutiveErrors: number;
     turnCount: number;
   };
@@ -159,6 +161,11 @@ export function evaluateSessionBudget(store: AgentBridgeStore, sess: Session): B
   const totalDurationMs = turns.reduce((acc, t) => acc + t.durationMs, 0);
   const totalDurationSec = Math.round(totalDurationMs / 1000);
   const totalTokens = turns.reduce((acc, t) => acc + t.estInputTokens + t.estOutputTokens, 0);
+  const estimatedUsd = Number(
+    turns.reduce((acc, t) => acc + estimateUsdCost(t.providerId, t.estInputTokens, t.estOutputTokens), 0).toFixed(4)
+  );
+  const maxUsd = limits.maxEstimatedUsd ?? DEFAULT_BUDGET_POLICY.maxEstimatedUsd;
+  const usdUsagePct = maxUsd > 0 ? Math.min(999, Math.round((estimatedUsd / maxUsd) * 100)) : 0;
   const consecutiveErrors = sess.consecutiveErrors || 0;
 
   const exceededReasons: string[] = [];
@@ -167,6 +174,9 @@ export function evaluateSessionBudget(store: AgentBridgeStore, sess: Session): B
   }
   if (totalTokens >= limits.maxEstimatedTokens) {
     exceededReasons.push(`累计估算 Token ${totalTokens.toLocaleString()} 达到上限 ${limits.maxEstimatedTokens.toLocaleString()}`);
+  }
+  if (estimatedUsd >= maxUsd) {
+    exceededReasons.push(`累计估算成本 $${estimatedUsd.toFixed(4)} 达到 USD 熔断上限 $${maxUsd.toFixed(2)}`);
   }
   if (consecutiveErrors >= limits.maxConsecutiveFailures) {
     exceededReasons.push(`连续失败 ${consecutiveErrors} 次达到熔断上限 ${limits.maxConsecutiveFailures} 次`);
@@ -178,6 +188,8 @@ export function evaluateSessionBudget(store: AgentBridgeStore, sess: Session): B
     usage: {
       totalDurationSec,
       totalTokens,
+      estimatedUsd,
+      usdUsagePct,
       consecutiveErrors,
       turnCount: turns.length,
     },

@@ -3,9 +3,11 @@ import { getGitDiffContext, getGitWorkspaceContext } from '../git/git-context.js
 import type { ActiveTurnRegistry } from '../runners/process-runner.js';
 import type { SseBroker } from '../sse/broker.js';
 import type { AgentBridgeStore } from '../storage/db.js';
-import { evaluateSessionBudget } from '../telemetry/metrics-budget.js';
+import { dispatchOutboundEvent } from '../control-plane/outbound-webhook.js';
+import { evaluateSessionBudget, recommendParetoProvider } from '../telemetry/metrics-budget.js';
 import { nowIso, uid } from '../utils/ids.js';
 import { computeVerifyErrorSignature, type AutoVerifyController } from './auto-verify-controller.js';
+import { createSessionCheckpoint } from './checkpoint.js';
 import { parseOrchestrationDirectives } from './directive-parser.js';
 import { buildSessionDigest } from './digest-adr.js';
 import { recordStateTransition } from './state-machine.js';
@@ -99,6 +101,12 @@ export class SessionTurnRunner {
         summary: `预算硬熔断已暂停会话：${detail}`,
       });
       sse.broadcast('trace', tr);
+      void dispatchOutboundEvent(store, 'budget.exceeded', {
+        sessionId: sess.id,
+        title: sess.title,
+        exceededReasons: budget.exceededReasons,
+        usage: budget.usage,
+      }).catch(() => {});
       createAndRouteMessage({
         channelId: sess.channelId,
         sessionId: sess.id,
@@ -113,12 +121,42 @@ export class SessionTurnRunner {
     const participants = sess.participants.filter((p) => p !== 'you');
     const nextRound = sess.currentRound + 1;
     const quorum = Math.max(1, Math.min(2, participants.length));
+
+    // v3.7: Automatic pre-turn checkpoint for deterministic crash/regression rollback
+    if (nextRound === 1 || Boolean(sess.autoVerifyCmd) || nextRound % 2 === 0) {
+      try {
+        createSessionCheckpoint(store, sess.id, `auto-round-${nextRound}`);
+      } catch {
+        // non-blocking auto checkpoint
+      }
+    }
+
+    // v3.7: Live Pareto provider auto-routing for dynamic_router sessions
+    let recommendedSpeaker: string | undefined;
+    if (sess.executionEngine === 'dynamic_router' && !forcedSpeaker && participants.length > 1) {
+      try {
+        const agents = store.listAgents();
+        const participantAgents = participants
+          .map((handle) => ({ handle, agent: agents.find((a) => a.handle === handle || a.id === handle) }))
+          .filter((x) => Boolean(x.agent));
+        const candidateProviders = participantAgents.map((x) => x.agent!.providerId);
+        if (candidateProviders.length > 0) {
+          const rec = recommendParetoProvider(store, candidateProviders);
+          const matched = participantAgents.find((x) => x.agent!.providerId === rec.recommendedProviderId);
+          if (matched) recommendedSpeaker = matched.handle;
+        }
+      } catch {
+        // fallback to default round-robin order
+      }
+    }
+
     const decision = selectStrategy(sess).planNextTurn({
       session: sess,
       participants,
       nextRound,
       quorum,
       forcedSpeaker,
+      recommendedSpeaker,
     });
 
     if (decision.action === 'finalize') {

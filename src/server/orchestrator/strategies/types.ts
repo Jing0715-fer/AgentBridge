@@ -16,6 +16,7 @@ export interface StrategyContext {
   nextRound: number;
   quorum: number;
   forcedSpeaker?: string;
+  recommendedSpeaker?: string;
 }
 
 export interface AgentReplyEvent {

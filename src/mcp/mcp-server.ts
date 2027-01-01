@@ -406,6 +406,17 @@ function buildToolsForProfile(cfg: McpCliConfig): Tool[] {
         },
       },
     },
+    {
+      name: 'bridge_delivery_attestation',
+      description: 'Generate tamper-evident SHA-256 Delivery Attestation manifest for a session.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string' },
+        },
+        required: ['sessionId'],
+      },
+    },
   ];
 
   if (cfg.profile === 'read_only') return readOnlyTools;
@@ -711,6 +722,8 @@ async function executeToolCall(cfg: McpCliConfig, name: string, args: Record<str
           minHitCount: args.minHitCount,
         },
       });
+    case 'bridge_delivery_attestation':
+      return hubRequest(cfg, `/api/sessions/${encodeURIComponent(args.sessionId)}/attestation`);
     default:
       throw new Error(`Unknown tool: ${name}`);
   }

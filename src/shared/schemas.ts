@@ -317,6 +317,7 @@ export const BudgetPolicySchema = z.object({
   maxTotalDurationSec: z.number().int().min(30).max(7200).default(900),
   maxEstimatedTokens: z.number().int().min(2000).max(2_000_000).default(150_000),
   maxConsecutiveFailures: z.number().int().min(1).max(10).default(3),
+  maxEstimatedUsd: z.number().min(0.01).max(1000).default(5),
 });
 export type BudgetPolicy = z.infer<typeof BudgetPolicySchema>;
 
@@ -324,6 +325,7 @@ export const DEFAULT_BUDGET_POLICY: BudgetPolicy = {
   maxTotalDurationSec: 900,
   maxEstimatedTokens: 150_000,
   maxConsecutiveFailures: 3,
+  maxEstimatedUsd: 5,
 };
 
 export const VisualVerifyConfigSchema = z.object({

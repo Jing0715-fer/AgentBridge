@@ -8,6 +8,13 @@ import {
 } from '../../shared/schemas.js';
 import type { AppContext } from '../app-context.js';
 import { parseGitHubWebhookPayload, verifyGitHubWebhookSignature } from '../control-plane/github-webhook.js';
+import {
+  addOutboundWebhook,
+  deleteOutboundWebhook,
+  dispatchOutboundEvent,
+  listOutboundWebhooks,
+  type OutboundEventType,
+} from '../control-plane/outbound-webhook.js';
 import { evaluateBlastRadius } from '../orchestrator/blast-radius-guard.js';
 import { nowIso, uid } from '../utils/ids.js';
 
@@ -283,6 +290,11 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
           sessionId: item.sessionId,
           reason: `Blast-Radius 护栏拦截: ${guard.violations.map((v) => v.code).join(', ')}`,
         });
+        void dispatchOutboundEvent(ctx.store, 'blast_radius.blocked', {
+          sessionId: item.sessionId,
+          branchName: item.worktree.branchName,
+          violations: guard.violations.map((v) => v.code),
+        }).catch(() => {});
         continue;
       }
       try {
@@ -296,12 +308,68 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
           branchName: item.worktree.branchName,
           commitHash: res.commitHash,
         });
+        void dispatchOutboundEvent(ctx.store, 'delivery.merged', {
+          sessionId: item.sessionId,
+          branchName: item.worktree.branchName,
+          commitHash: res.commitHash,
+        }).catch(() => {});
       } catch (err) {
         skipped.push({ sessionId: item.sessionId, reason: err instanceof Error ? err.message : String(err) });
       }
     }
 
     return c.json({ ok: true, merged, skipped });
+  });
+
+  // v3.7: Outbound Signed Webhook Event Bus
+  app.get('/api/control-plane/outbound-webhooks', (c) => {
+    const webhooks = listOutboundWebhooks(ctx.store).map((w) => ({
+      ...w,
+      secret: `${w.secret.slice(0, 4)}***`,
+    }));
+    return c.json({ webhooks });
+  });
+
+  app.post('/api/control-plane/outbound-webhooks', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      url?: string;
+      events?: string[];
+      secret?: string;
+      enabled?: boolean;
+    };
+    try {
+      const sub = addOutboundWebhook(ctx.store, {
+        url: String(body.url || ''),
+        events: body.events,
+        secret: body.secret,
+        enabled: body.enabled,
+      });
+      return c.json({ ok: true, webhook: sub }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.delete('/api/control-plane/outbound-webhooks/:id', (c) => {
+    const ok = deleteOutboundWebhook(ctx.store, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Outbound webhook not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/control-plane/outbound-webhooks/test', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      event?: OutboundEventType;
+      dryRun?: boolean;
+      payload?: Record<string, unknown>;
+    };
+    const event: OutboundEventType = body.event || 'delivery.merged';
+    const receipts = await dispatchOutboundEvent(
+      ctx.store,
+      event,
+      body.payload || { test: true, source: 'agentbridge-v3.7' },
+      { dryRun: body.dryRun !== false }
+    );
+    return c.json({ ok: true, event, receipts });
   });
 
   // Control Plane Token Rotation (immediately invalidates prior abcp_ token)
