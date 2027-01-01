@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+coverage/
+
+# Runtime state, secrets & logs (never commit personal data/tokens/sessions)
+data/
+.env
+.env.*
+!.env.example
+*.log
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.tmp
+*.abtmp
+*.bak

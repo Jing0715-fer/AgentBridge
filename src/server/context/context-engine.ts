@@ -1,0 +1,414 @@
+import type { ContextStats, Message, Session, WriteProposal } from '../../shared/schemas.js';
+import {
+  formatGitContextBlock,
+  formatGitDiffBlock,
+  getGitDiffContext,
+  getGitWorkspaceContext,
+} from '../git/git-context.js';
+import type { AgentBridgeStore } from '../storage/db.js';
+import { nowIso } from '../utils/ids.js';
+
+export interface SessionBrief {
+  goal: string;
+  artifacts: Array<{ path: string; status: string; by: string; size: number }>;
+  keyPoints: Array<{ by: string; text: string; messageId: string }>;
+  messageCount: number;
+  updatedAt: string;
+}
+
+export interface AgentContextPack {
+  mode: ContextStats['mode'];
+  contextText: string;
+  stats: ContextStats;
+}
+
+function isValidContextMessage(allMsgs: Message[], msg: Message): boolean {
+  if (!msg || !msg.content.trim()) return false;
+  if (msg.deliveries.length > 0 && msg.senderId === 'you') {
+    const allFailed = msg.deliveries.every((d) => d.status === 'failed' || d.status === 'aborted');
+    if (allFailed && !allMsgs.some((m) => m.replyTo === msg.id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function foldMessageContent(
+  content: string,
+  {
+    maxLen = 700,
+    keepFull = false,
+    writeProposals = [],
+  }: { maxLen?: number; keepFull?: boolean; writeProposals?: WriteProposal[] } = {}
+): { text: string; foldedBlocks: number } {
+  let text = String(content || '').trim();
+  let foldedBlocks = 0;
+
+  if (!keepFull) {
+    text = text.replace(/```([a-zA-Z0-9_-]*)[^\n]*\n([\s\S]*?)```/g, (full, lang: string, body: string) => {
+      if (body.length <= 650) return full;
+      foldedBlocks += 1;
+      const kb = (Buffer.byteLength(body, 'utf8') / 1024).toFixed(1);
+      const matched = writeProposals[foldedBlocks - 1] || writeProposals[0];
+      const pathHint = matched?.targetPath
+        ? `，已关联本地文件 ${matched.targetPath} (${matched.status === 'approved' || matched.status === 'auto_approved' ? '已落盘' : matched.status})`
+        : '';
+      const kind = lang || (/<!DOCTYPE html|<html/i.test(body) ? 'html' : /^\s*[[{]/.test(body) ? 'json' : 'code');
+      return `[已折叠大段 ${kind} 内容 ~${kb}KB${pathHint}；如需原文请读取文件或查阅历史]`;
+    });
+  }
+
+  text = text.replace(/\n{3,}/g, '\n\n').trim();
+  if (text.length > maxLen) {
+    const headLen = Math.max(120, Math.floor(maxLen * 0.72));
+    const tailLen = Math.max(80, maxLen - headLen - 28);
+    text = `${text.slice(0, headLen).trim()}\n…(已省略 ${text.length - headLen - tailLen} 字)…\n${text.slice(-tailLen).trim()}`;
+  }
+
+  return { text, foldedBlocks };
+}
+
+export function buildSessionBrief(store: AgentBridgeStore, sess: Session): SessionBrief | null {
+  const all = store.listMessages({ sessionId: sess.id, limit: 300 });
+  const valid = all.filter((m) => isValidContextMessage(all, m));
+  if (valid.length === 0) return null;
+
+  const firstHuman = valid.find((m) => m.senderId === 'you') || valid[0]!;
+  const goalFolded = foldMessageContent(firstHuman.content, { maxLen: 320 });
+
+  // Directly reads SQLite write_proposals (fixes legacy pendingWrites vs writeProposals bug!)
+  const sessionWrites = store.listWriteProposals({ sessionId: sess.id, limit: 50 });
+  const writesByMsg = new Map<string, WriteProposal[]>();
+  const artifactMap = new Map<string, { path: string; status: string; by: string; size: number }>();
+
+  for (const prop of sessionWrites) {
+    if (prop.messageId) {
+      const arr = writesByMsg.get(prop.messageId) || [];
+      arr.push(prop);
+      writesByMsg.set(prop.messageId, arr);
+    }
+    if (prop.targetPath) {
+      artifactMap.set(prop.targetPath, {
+        path: prop.targetPath,
+        status: prop.status,
+        by: prop.requestedBy,
+        size: prop.sizeBytes,
+      });
+    }
+  }
+
+  for (const m of valid) {
+    const files = Array.isArray(m.payload?.files) ? (m.payload.files as unknown[]) : [];
+    for (const f of files) {
+      if (typeof f === 'string' && f.trim() && !artifactMap.has(f.trim())) {
+        artifactMap.set(f.trim(), { path: f.trim(), status: 'attached', by: m.senderId, size: 0 });
+      }
+    }
+  }
+
+  const olderMsgs = valid.length > 4 ? valid.slice(1, -4) : [];
+  const keyPoints: Array<{ by: string; text: string; messageId: string }> = [];
+  for (const m of olderMsgs.slice(-10)) {
+    const props = writesByMsg.get(m.id) || [];
+    const folded = foldMessageContent(m.content, { maxLen: 150, writeProposals: props });
+    const oneLine = folded.text.replace(/\s+/g, ' ').trim();
+    if (oneLine.length < 6) continue;
+    keyPoints.push({ by: m.senderId, text: oneLine, messageId: m.id });
+  }
+
+  return {
+    goal: goalFolded.text.replace(/\s+/g, ' ').trim(),
+    artifacts: Array.from(artifactMap.values()).slice(-8),
+    keyPoints: keyPoints.slice(-6),
+    messageCount: valid.length,
+    updatedAt: nowIso(),
+  };
+}
+
+function resolveSessionWorkspace(store: AgentBridgeStore, sess: Session): string {
+  const cfg = store.getConfig();
+  return (sess.workspaceDir || cfg.writePolicy.defaultWorkspace || cfg.writePolicy.allowedDirs[0] || '').trim();
+}
+
+async function formatSessionBriefText(store: AgentBridgeStore, brief: SessionBrief | null, sess: Session): Promise<string> {
+  const lines = ['【会话黑板 · 共享目标与进展】'];
+  if (brief?.goal) lines.push(`- 初始目标: ${brief.goal}`);
+
+  const pins = store.listBlackboardPins(sess.id);
+  if (pins.length > 0) {
+    lines.push('- 人工钉选共识/约束（最高优先级，必须遵守）:');
+    for (const p of pins.slice(-8)) {
+      const tag = p.kind === 'constraint' ? '约束' : p.kind === 'verification' ? '验证' : '共识';
+      lines.push(`  ★ [${tag}] ${p.text}`);
+    }
+  }
+
+  if (sess.autoVerifyCmd) {
+    lines.push(`- 自动验证门禁: \`${sess.autoVerifyCmd}\`${sess.requireVerifyBeforeConsensus ? '（结案前强制 PASS）' : ''}`);
+  }
+
+  const verifs = store.listVerificationRuns(sess.id, 2);
+  if (verifs.length > 0) {
+    lines.push('- 最新本地验证结果:');
+    for (const v of verifs) {
+      const status = v.ok ? 'PASS' : `FAIL(exit=${v.exitCode})`;
+      const snippet = String(v.stderr || v.stdout || '').replace(/\s+/g, ' ').slice(0, 220);
+      lines.push(`  • \`${v.command}\` → ${status}${snippet ? ` | ${snippet}` : ''}`);
+    }
+  }
+
+  const ws = resolveSessionWorkspace(store, sess);
+  if (ws) {
+    const gitInfo = await getGitWorkspaceContext(ws);
+    const gitBlock = formatGitContextBlock(gitInfo);
+    if (gitBlock) lines.push(gitBlock);
+
+    const ledgerHits = store.listLedger(ws, 4);
+    if (ledgerHits.length > 0) {
+      lines.push('- 项目级历史决策账本（跨会话沉淀）:');
+      for (const l of ledgerHits) {
+        lines.push(`  ◆ ${l.title}: ${l.summary.slice(0, 140)}`);
+      }
+    }
+  }
+
+  if (brief && brief.artifacts.length > 0) {
+    const artList = brief.artifacts.map((a) => {
+      const kb = a.size ? ` (${(a.size / 1024).toFixed(1)}KB)` : '';
+      return `${a.path} [${a.status}${kb}, @${a.by}]`;
+    });
+    lines.push(`- 关键产物/文件: ${artList.join('; ')}`);
+  }
+
+  if (brief && brief.keyPoints.length > 0) {
+    lines.push('- 早期讨论要点:');
+    for (const kp of brief.keyPoints) {
+      lines.push(`  • @${kp.by}: ${kp.text}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+async function buildLiveGitDiffSection(
+  store: AgentBridgeStore,
+  agentId: string,
+  sess: Session,
+  budgetChars: number
+): Promise<string> {
+  const shouldInject =
+    agentId === 'gemini' || sess.debatePreset === 'dev_pipeline' || sess.debatePreset === 'code_review';
+  if (!shouldInject) return '';
+  const ws = resolveSessionWorkspace(store, sess);
+  if (!ws) return '';
+  const diffBudget = Math.min(agentId === 'gemini' ? 2400 : 1400, Math.max(500, budgetChars));
+  const diffInfo = await getGitDiffContext(ws, { maxChars: diffBudget });
+  return formatGitDiffBlock(diffInfo);
+}
+
+export async function buildAgentContextPack(
+  store: AgentBridgeStore,
+  agentId: string,
+  sess: Session | null,
+  currentMessage: Message | null,
+  { isStateful = false, maxBudgetChars = 6500 }: { isStateful?: boolean; maxBudgetChars?: number } = {}
+): Promise<AgentContextPack> {
+  const emptyStats: ContextStats = {
+    mode: 'empty',
+    hasBrief: false,
+    hasGitDiff: false,
+    includedCount: 0,
+    totalSessionMessages: 0,
+    foldedBlocks: 0,
+    contextChars: 0,
+    estimatedFullChars: 0,
+  };
+  if (!sess) return { mode: 'empty', contextText: '', stats: emptyStats };
+
+  const allSessionMsgs = store.listMessages({ sessionId: sess.id, limit: 300 });
+  const allBefore = allSessionMsgs.filter(
+    (m) => m.id !== currentMessage?.id && isValidContextMessage(allSessionMsgs, m)
+  );
+  const rawFullChars = allBefore.reduce((acc, m) => acc + m.content.length + 16, 0);
+
+  if (allBefore.length === 0) {
+    const initialDiff = await buildLiveGitDiffSection(store, agentId, sess, 2000);
+    if (!initialDiff) return { mode: 'empty', contextText: '', stats: emptyStats };
+    return {
+      mode: 'git_diff_only',
+      contextText: initialDiff,
+      stats: {
+        ...emptyStats,
+        mode: 'git_diff_only',
+        hasGitDiff: true,
+        contextChars: initialDiff.length,
+        estimatedFullChars: initialDiff.length,
+      },
+    };
+  }
+
+  const sessionWrites = store.listWriteProposals({ sessionId: sess.id, limit: 100 });
+  const writesByMsg = new Map<string, WriteProposal[]>();
+  for (const w of sessionWrites) {
+    if (!w.messageId) continue;
+    const arr = writesByMsg.get(w.messageId) || [];
+    arr.push(w);
+    writesByMsg.set(w.messageId, arr);
+  }
+
+  const brief = buildSessionBrief(store, sess);
+  const cursor = sess.agentCursors[agentId];
+  const cursorIdx = cursor?.lastMessageId ? allBefore.findIndex((m) => m.id === cursor.lastMessageId) : -1;
+  const useDelta = Boolean(isStateful && cursorIdx !== -1);
+
+  let foldedBlocks = 0;
+  const sections: string[] = [];
+  let remainingBudget = Math.max(1500, maxBudgetChars);
+
+  if (useDelta) {
+    const deltaMsgs = allBefore.slice(cursorIdx + 1).filter((m) => m.senderId !== agentId);
+    const pins = store.listBlackboardPins(sess.id);
+    const liveDiffDelta = await buildLiveGitDiffSection(store, agentId, sess, Math.min(1800, Math.floor(remainingBudget * 0.4)));
+    let hasGitDiff = false;
+
+    if (deltaMsgs.length === 0 && pins.length === 0 && !liveDiffDelta) {
+      return {
+        mode: 'delta',
+        contextText: '',
+        stats: {
+          mode: 'delta',
+          hasBrief: false,
+          hasGitDiff: false,
+          includedCount: 0,
+          totalSessionMessages: allBefore.length,
+          foldedBlocks: 0,
+          contextChars: 0,
+          estimatedFullChars: rawFullChars,
+        },
+      };
+    }
+
+    if (pins.length > 0) {
+      const pinLines = pins
+        .slice(-6)
+        .map((p) => `  ★ [${p.kind === 'constraint' ? '约束' : p.kind === 'verification' ? '验证' : '共识'}] ${p.text}`);
+      const pinBlock = `【当前黑板人工钉选（必须遵守）】\n${pinLines.join('\n')}`;
+      sections.push(pinBlock);
+      remainingBudget -= pinBlock.length + 2;
+    }
+
+    if (liveDiffDelta && remainingBudget > 400) {
+      sections.push(liveDiffDelta);
+      remainingBudget -= liveDiffDelta.length + 2;
+      hasGitDiff = true;
+    }
+
+    const formatted: string[] = [];
+    for (let i = deltaMsgs.length - 1; i >= 0; i -= 1) {
+      const m = deltaMsgs[i]!;
+      const isRecentOrRef = i >= deltaMsgs.length - 2 || m.id === currentMessage?.replyTo;
+      const folded = foldMessageContent(m.content, {
+        maxLen: isRecentOrRef ? 1400 : 650,
+        writeProposals: writesByMsg.get(m.id) || [],
+      });
+      const entry = `- @${m.senderId}: ${folded.text}`;
+      if (entry.length > remainingBudget && formatted.length > 0) break;
+      formatted.unshift(entry);
+      remainingBudget -= entry.length + 1;
+      foldedBlocks += folded.foldedBlocks;
+    }
+    if (formatted.length > 0) {
+      sections.push(`【你上次发言后的群聊增量（共 ${formatted.length}/${deltaMsgs.length} 条）】\n${formatted.join('\n')}`);
+    }
+    const contextText = sections.join('\n\n');
+    return {
+      mode: 'delta',
+      contextText,
+      stats: {
+        mode: 'delta',
+        hasBrief: pins.length > 0,
+        hasGitDiff,
+        includedCount: formatted.length,
+        totalSessionMessages: allBefore.length,
+        foldedBlocks,
+        contextChars: contextText.length,
+        estimatedFullChars: Math.max(rawFullChars, contextText.length),
+      },
+    };
+  }
+
+  // Full window mode (Layer 1 Blackboard + Layer 2 Recent Window + Layer 3 Code Folding)
+  const pins = store.listBlackboardPins(sess.id);
+  const verifs = store.listVerificationRuns(sess.id, 1);
+  const ledger = store.listLedger(resolveSessionWorkspace(store, sess), 1);
+  let hasBrief = false;
+
+  if (
+    brief &&
+    (allBefore.length > 2 ||
+      brief.artifacts.length > 0 ||
+      pins.length > 0 ||
+      verifs.length > 0 ||
+      ledger.length > 0 ||
+      Boolean(sess.autoVerifyCmd) ||
+      sess.debatePreset === 'dev_pipeline')
+  ) {
+    const briefText = (await formatSessionBriefText(store, brief, sess)).slice(0, 2000);
+    sections.push(briefText);
+    remainingBudget -= briefText.length + 2;
+    hasBrief = true;
+  }
+
+  const liveDiffFull = await buildLiveGitDiffSection(store, agentId, sess, Math.min(2400, Math.floor(remainingBudget * 0.45)));
+  let hasGitDiff = false;
+  if (liveDiffFull && remainingBudget > 400) {
+    sections.push(liveDiffFull);
+    remainingBudget -= liveDiffFull.length + 2;
+    hasGitDiff = true;
+  }
+
+  const windowMsgs = allBefore.slice(-8);
+  const formatted: string[] = [];
+  for (let i = windowMsgs.length - 1; i >= 0; i -= 1) {
+    const m = windowMsgs[i]!;
+    const isRecentOrRef = i >= windowMsgs.length - 2 || m.id === currentMessage?.replyTo;
+    const folded = foldMessageContent(m.content, {
+      maxLen: isRecentOrRef ? 1400 : 650,
+      writeProposals: writesByMsg.get(m.id) || [],
+    });
+    const entry = `- @${m.senderId}: ${folded.text}`;
+    if (entry.length > remainingBudget && formatted.length > 0) break;
+    formatted.unshift(entry);
+    remainingBudget -= entry.length + 1;
+    foldedBlocks += folded.foldedBlocks;
+  }
+  if (formatted.length > 0) {
+    sections.push(`【当前会话最近讨论（最近 ${formatted.length}/${allBefore.length} 条）】\n${formatted.join('\n')}`);
+  }
+
+  const contextText = sections.join('\n\n');
+  return {
+    mode: 'full_window',
+    contextText,
+    stats: {
+      mode: 'full_window',
+      hasBrief,
+      hasGitDiff,
+      includedCount: formatted.length,
+      totalSessionMessages: allBefore.length,
+      foldedBlocks,
+      contextChars: contextText.length,
+      estimatedFullChars: Math.max(rawFullChars, contextText.length),
+    },
+  };
+}
+
+export function formatContextTraceStats(stats: ContextStats): string {
+  if (stats.mode === 'empty') return '首轮无历史';
+  if (stats.mode === 'git_diff_only') return `实时Diff · ${stats.contextChars}字符`;
+  if (stats.mode === 'delta') {
+    const extras = [stats.hasBrief ? '黑板钉选' : '', stats.hasGitDiff ? 'GitDiff' : ''].filter(Boolean).join('+');
+    return `游标增量: ${stats.includedCount}条${extras ? `+${extras}` : ''} · ${stats.contextChars}字符${stats.foldedBlocks ? ` · 折叠${stats.foldedBlocks}大块` : ''}`;
+  }
+  return `${stats.hasBrief ? '黑板+' : ''}${stats.hasGitDiff ? 'Diff+' : ''}最近${stats.includedCount}/${stats.totalSessionMessages}条 · ${stats.contextChars}字符${stats.foldedBlocks ? ` · 折叠${stats.foldedBlocks}大块` : ''}`;
+}

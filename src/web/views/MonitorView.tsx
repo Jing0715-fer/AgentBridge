@@ -1,0 +1,280 @@
+import { useEffect, useState } from 'react';
+import { Activity, RefreshCw } from 'lucide-react';
+import { DEBATE_PRESETS } from '@shared/constants';
+import { apiFetch } from '@web/api/client';
+import { formatBytes, formatTimeShort } from '@web/utils/markdown';
+
+export function MonitorView() {
+  const [summary, setSummary] = useState<any>(null);
+  const [metrics, setMetrics] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = async (signal?: AbortSignal) => {
+    setLoading(true);
+    try {
+      const [s, m] = await Promise.all([
+        apiFetch('/api/monitor/summary', { signal }),
+        apiFetch('/api/metrics/collaboration', { signal }),
+      ]);
+      setSummary(s);
+      setMetrics(m);
+    } catch {
+      // ignore abort
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void load(ctrl.signal);
+    const id = setInterval(() => void load(ctrl.signal), 15_000);
+    return () => {
+      ctrl.abort();
+      clearInterval(id);
+    };
+  }, []);
+
+  const recentBehaviors: any[] = summary?.recentBehaviors || [];
+  const byPreset: any[] = metrics?.byPreset || [];
+  const byProvider: any[] = metrics?.byProvider || [];
+
+  return (
+    <div className="flex-1 flex flex-col h-full overflow-hidden bg-canvas">
+      <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-line bg-surface/70 shrink-0">
+        <div>
+          <h1 className="text-[15px] font-semibold tracking-tight text-fg flex items-center gap-2">
+            <Activity className="w-4 h-4 text-accent-text" />
+            <span>行为监控与真实结构化遥测</span>
+          </h1>
+          <p className="text-xs text-fg-muted mt-0.5">
+            指标源自 SQLite <code className="font-mono text-fg-2">turn_telemetry</code>、<code className="font-mono text-fg-2">verification_runs</code> 与 <code className="font-mono text-fg-2">deliveries</code> 表。
+          </p>
+        </div>
+        <button type="button" onClick={() => void load()} disabled={loading} className="btn btn-secondary btn-sm">
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-5 space-y-5 text-ui">
+        {metrics && summary && (
+          <>
+            {/* KPI Summary */}
+            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+              {[
+                { label: '会话总数 / 活跃', value: `${summary.totals.sessions} / ${summary.totals.activeSessions}` },
+                {
+                  label: '首验通过率',
+                  value:
+                    metrics.summary.firstPassVerifyRate !== null && metrics.summary.firstPassVerifyRate !== undefined
+                      ? `${metrics.summary.firstPassVerifyRate}%`
+                      : '-',
+                },
+                { label: '平均收敛轮次', value: `${metrics.summary.avgRoundsToComplete} 轮` },
+                {
+                  label: '延迟 P50 / P95',
+                  value: metrics.summary.p50LatencyMs
+                    ? `${(metrics.summary.p50LatencyMs / 1000).toFixed(1)}s / ${(metrics.summary.p95LatencyMs / 1000).toFixed(1)}s`
+                    : '-',
+                },
+                {
+                  label: '累计估算 Token',
+                  value: Number(metrics.summary.totalEstimatedTokens || 0).toLocaleString(),
+                },
+                { label: 'SQLite 存储占用', value: formatBytes(summary.totals.dbFileBytes) },
+              ].map((k) => (
+                <div key={k.label} className="card p-4">
+                  <div className="section-label">{k.label}</div>
+                  <div className="mt-2 text-lg leading-7 font-semibold tracking-tight font-mono tabular-nums text-fg">
+                    {k.value}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* v3.1 Preset & Provider Comparison Cards */}
+            {(byPreset.length > 0 || byProvider.length > 0) && (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                <div className="card overflow-hidden">
+                  <div className="px-4 py-3 border-b border-line flex items-center justify-between">
+                    <span className="text-ui font-semibold text-fg">按讨论阵型 (Preset) 效能对比</span>
+                    <span className="section-label">First-Pass / P95</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead className="bg-elevated/70">
+                        <tr className="border-b border-line text-2xs uppercase tracking-wider text-fg-faint">
+                          <th className="py-2 px-4 font-medium">阵型</th>
+                          <th className="py-2 px-3 font-medium">会话 / 轮次</th>
+                          <th className="py-2 px-3 font-medium">首验率</th>
+                          <th className="py-2 px-3 font-medium">P50 / P95</th>
+                          <th className="py-2 px-3 font-medium">Token</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line font-mono text-xs tabular-nums">
+                        {byPreset.map((row: any) => {
+                          const label = (DEBATE_PRESETS as Record<string, { badge: string }>)[row.debatePreset]?.badge || row.debatePreset;
+                          return (
+                            <tr key={row.debatePreset} className="hover:bg-hover/40 transition-colors">
+                              <td className="py-2 px-4 font-sans font-medium text-fg">{label}</td>
+                              <td className="py-2 px-3 text-fg-2">
+                                {row.sessions} / {row.turns}
+                              </td>
+                              <td className="py-2 px-3">
+                                {row.firstPassVerifyRate !== null ? (
+                                  <span className={row.firstPassVerifyRate >= 70 ? 'text-success font-medium' : 'text-warning font-medium'}>
+                                    {row.firstPassVerifyRate}%
+                                  </span>
+                                ) : (
+                                  <span className="text-fg-faint">-</span>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 text-fg-2">
+                                {row.p50LatencyMs
+                                  ? `${(row.p50LatencyMs / 1000).toFixed(1)}s / ${(row.p95LatencyMs / 1000).toFixed(1)}s`
+                                  : '-'}
+                              </td>
+                              <td className="py-2 px-3 text-accent-text">{Number(row.totalTokens || 0).toLocaleString()}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="card overflow-hidden">
+                  <div className="px-4 py-3 border-b border-line flex items-center justify-between">
+                    <span className="text-ui font-semibold text-fg">按 Provider 效能与延迟分布</span>
+                    <span className="section-label">Provider SLA</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead className="bg-elevated/70">
+                        <tr className="border-b border-line text-2xs uppercase tracking-wider text-fg-faint">
+                          <th className="py-2 px-4 font-medium">Provider</th>
+                          <th className="py-2 px-3 font-medium">成功率</th>
+                          <th className="py-2 px-3 font-medium">P50 / P95</th>
+                          <th className="py-2 px-3 font-medium">节省率</th>
+                          <th className="py-2 px-3 font-medium">Token</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line font-mono text-xs tabular-nums">
+                        {byProvider.map((row: any) => (
+                          <tr key={row.providerId} className="hover:bg-hover/40 transition-colors">
+                            <td className="py-2 px-4 font-medium text-fg">{row.providerId}</td>
+                            <td className="py-2 px-3">
+                              <span className={row.successRate >= 85 ? 'text-success font-medium' : 'text-warning font-medium'}>
+                                {row.successRate}%
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-fg-2">
+                              {row.p50LatencyMs
+                                ? `${(row.p50LatencyMs / 1000).toFixed(1)}s / ${(row.p95LatencyMs / 1000).toFixed(1)}s`
+                                : '-'}
+                            </td>
+                            <td className="py-2 px-3 text-fg-2">{row.contextSavingPct}%</td>
+                            <td className="py-2 px-3 text-accent-text">{Number(row.totalTokens || 0).toLocaleString()}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Per-Agent Telemetry Table */}
+            <div className="card overflow-hidden">
+              <div className="px-4 py-3 border-b border-line flex items-center justify-between">
+                <span className="text-ui font-semibold text-fg">各 Agent 执行成功率、延迟与上下文节省</span>
+                <span className="section-label">Telemetry</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead className="sticky top-0 bg-elevated/80 backdrop-blur-xs">
+                    <tr className="border-b border-line text-2xs uppercase tracking-wider text-fg-faint">
+                      <th className="py-2.5 px-4 font-medium">Agent</th>
+                      <th className="py-2.5 px-3 font-medium">成功 / 失败</th>
+                      <th className="py-2.5 px-3 font-medium">成功率</th>
+                      <th className="py-2.5 px-3 font-medium">平均延迟</th>
+                      <th className="py-2.5 px-3 font-medium">增量节省</th>
+                      <th className="py-2.5 px-3 font-medium">小时配额</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line font-mono text-xs tabular-nums">
+                    {metrics.agents.map((ag: any) => {
+                      const rt = summary.agents.find((x: any) => x.id === ag.id);
+                      const rate = Math.max(0, Math.min(100, Number(ag.successRate) || 0));
+                      const barTone = rate >= 85 ? 'bg-success' : rate >= 60 ? 'bg-warning' : 'bg-danger';
+                      return (
+                        <tr key={ag.id} className="hover:bg-hover/50 transition-colors">
+                          <td className="py-2.5 px-4 font-sans font-medium text-fg">
+                            <span>{ag.name}</span>{' '}
+                            <span className="text-fg-faint font-mono text-xs">@{ag.handle}</span>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className="text-success font-medium">{ag.turns}</span>
+                            <span className="text-fg-faint mx-1">/</span>
+                            <span className="text-danger font-medium">{ag.failedTurns}</span>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="flex items-center gap-2">
+                              <span className="w-9 text-fg-2">{rate}%</span>
+                              <div className="w-16 h-1.5 rounded-full bg-elevated overflow-hidden">
+                                <div className={`h-full rounded-full ${barTone}`} style={{ width: `${rate}%` }} />
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-fg-2">
+                            {ag.avgLatencyMs ? `${(ag.avgLatencyMs / 1000).toFixed(1)}s` : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-accent-text font-medium">{ag.savingPct}%</td>
+                          <td className="py-2.5 px-3 text-fg-2">
+                            {rt ? `${rt.usedThisHour}/${rt.maxPerHour}` : '-'}
+                            {rt?.cooldownRemainingSec ? (
+                              <span className="ml-1 text-warning">(冷却 {rt.cooldownRemainingSec}s)</span>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Behavior Stream */}
+            <div className="card overflow-hidden">
+              <div className="px-4 py-3 border-b border-line flex items-center justify-between">
+                <span className="text-ui font-semibold text-fg">最近审计行为流</span>
+                <span className="chip tone-neutral font-mono tabular-nums">{recentBehaviors.length}</span>
+              </div>
+              {recentBehaviors.length === 0 ? (
+                <div className="py-10 text-center text-xs text-fg-muted">暂无审计行为记录</div>
+              ) : (
+                <div className="divide-y divide-line max-h-80 overflow-y-auto">
+                  {recentBehaviors.slice(0, 60).map((b: any) => (
+                    <div
+                      key={b.id}
+                      className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-hover/40 transition-colors"
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span className="font-mono font-medium text-accent-text shrink-0">@{b.agentId}</span>
+                        <span className="chip tone-neutral font-mono shrink-0">{b.action}</span>
+                        <span className="truncate text-fg-2">{b.detail}</span>
+                      </div>
+                      <span className="font-mono text-2xs tabular-nums text-fg-faint shrink-0">
+                        {formatTimeShort(b.timestamp)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

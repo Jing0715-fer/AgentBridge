@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { after, before, describe, it } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { createIsolatedTestHub, type IsolatedTestHub } from './helpers/test-server.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MCP_SHIM = path.resolve(__dirname, '..', 'mcp-server.mjs');
+
+async function connectMcpClient(hub: IsolatedTestHub, profile: 'read_only' | 'collab_only' | 'full') {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [
+      MCP_SHIM,
+      '--agent',
+      'codex',
+      '--host',
+      '127.0.0.1',
+      '--port',
+      String(hub.port),
+      '--profile',
+      profile,
+      '--token',
+      hub.token,
+    ],
+  });
+  const client = new Client({ name: 'test-client', version: '1.0.0' }, { capabilities: {} });
+  await client.connect(transport);
+  return {
+    client,
+    close: async () => {
+      await client.close();
+    },
+  };
+}
+
+describe('Official MCP SDK v2 Server & --profile Security Enforcement', () => {
+  let hub: IsolatedTestHub;
+
+  before(async () => {
+    hub = await createIsolatedTestHub({ defaultWriteMode: 'approval_required' });
+  });
+
+  after(async () => {
+    await hub.close();
+  });
+
+  it('enforces --profile read_only (only 5 read tools, blocks writes/sends)', async () => {
+    const conn = await connectMcpClient(hub, 'read_only');
+    try {
+      const { tools } = await conn.client.listTools();
+      const names = tools.map((t) => t.name);
+      assert.equal(names.length, 5);
+      assert.ok(names.includes('bridge_get_status'));
+      assert.ok(!names.includes('bridge_send_message'));
+      assert.ok(!names.includes('bridge_propose_file_write'));
+      assert.ok(!names.includes('run_codex_task'));
+
+      const blocked = await conn.client.callTool({
+        name: 'bridge_send_message',
+        arguments: { content: 'should be blocked' },
+      });
+      assert.equal(blocked.isError, true);
+    } finally {
+      await conn.close();
+    }
+  });
+
+  it('enforces --profile collab_only (blocks local writes and runners)', async () => {
+    const conn = await connectMcpClient(hub, 'collab_only');
+    try {
+      const { tools } = await conn.client.listTools();
+      const names = tools.map((t) => t.name);
+      assert.ok(names.includes('bridge_send_message'));
+      assert.ok(names.includes('bridge_pin_blackboard'));
+      assert.ok(!names.includes('bridge_propose_file_write'));
+      assert.ok(!names.includes('bridge_propose_patch'));
+      assert.ok(!names.includes('run_codex_task'));
+      assert.ok(!names.includes('run_workbuddy_task'));
+    } finally {
+      await conn.close();
+    }
+  });
+
+  it('supports --profile full tools, resources, prompts, and live Hub round-trip', async () => {
+    const conn = await connectMcpClient(hub, 'full');
+    try {
+      const { tools } = await conn.client.listTools();
+      const names = tools.map((t) => t.name);
+      assert.ok(names.includes('bridge_propose_patch'));
+      assert.ok(names.includes('bridge_create_session'));
+      assert.ok(names.includes('bridge_abort_turn'));
+
+      // Create session via MCP tool
+      const created = await conn.client.callTool({
+        name: 'bridge_create_session',
+        arguments: { title: 'MCP Created Session', goal: 'Test MCP v2', participants: ['gemini', 'codex'] },
+      });
+      assert.notEqual(created.isError, true);
+      const sessJson = JSON.parse((created.content as Array<{ text: string }>)[0]!.text);
+      assert.equal(sessJson.title, 'MCP Created Session');
+
+      // Read MCP Resources
+      const resList = await conn.client.listResources();
+      assert.ok(resList.resources.some((r) => r.uri === 'agentbridge://workspace/ledger'));
+      const metricsRes = await conn.client.readResource({ uri: 'agentbridge://metrics/collaboration' });
+      assert.ok(metricsRes.contents[0]?.text?.includes('summary'));
+
+      // List & Get MCP Prompt
+      const prompts = await conn.client.listPrompts();
+      assert.ok(prompts.prompts.some((p) => p.name === 'preset_red_blue'));
+      const pRes = await conn.client.getPrompt({ name: 'preset_red_blue', arguments: { topic: 'Security Audit' } });
+      assert.ok(pRes.messages.length > 0);
+    } finally {
+      await conn.close();
+    }
+  });
+});

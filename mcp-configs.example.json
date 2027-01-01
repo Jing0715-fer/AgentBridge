@@ -1,0 +1,40 @@
+{
+  "_comment": "将对应片段复制到各官方 Agent 客户端的 MCP 配置文件中，完全复用官方客户端自身的订阅额度，不调用外部付费 API，也不抓取 Cookie。",
+  "gemini_cli_settings_json": {
+    "mcpServers": {
+      "agent-bridge": {
+        "command": "node",
+        "args": [
+          "D:\\AI-web-app\\multi-agent\\mcp-server.mjs",
+          "--agent",
+          "gemini"
+        ]
+      }
+    }
+  },
+  "codex_cli_config_toml_equivalent": {
+    "mcp_servers.agent-bridge": {
+      "command": "node",
+      "args": [
+        "D:\\AI-web-app\\multi-agent\\mcp-server.mjs",
+        "--agent",
+        "codex"
+      ]
+    }
+  },
+  "workbuddy_or_claude_or_cursor_mcp_json": {
+    "mcpServers": {
+      "agent-bridge": {
+        "command": "node",
+        "args": [
+          "D:\\AI-web-app\\multi-agent\\mcp-server.mjs",
+          "--agent",
+          "workbuddy"
+        ]
+      },
+      "gemini-web": {
+        "url": "http://127.0.0.1:8765/mcp"
+      }
+    }
+  }
+}

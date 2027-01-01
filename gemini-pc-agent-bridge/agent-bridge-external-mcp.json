@@ -1,0 +1,12 @@
+{
+  "agent_bridge": {
+    "command": "node",
+    "args": [
+      "D:\\AI-web-app\\multi-agent\\mcp-server.mjs",
+      "--agent",
+      "gemini",
+      "--profile",
+      "collab_only"
+    ]
+  }
+}

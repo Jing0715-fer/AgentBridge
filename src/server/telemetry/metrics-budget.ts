@@ -1,0 +1,278 @@
+import { DEFAULT_BUDGET_POLICY, type BudgetPolicy, type Session, type TurnTelemetry } from '../../shared/schemas.js';
+import type { AgentBridgeStore } from '../storage/db.js';
+
+export interface BudgetEvaluation {
+  ok: boolean;
+  exceededReasons: string[];
+  usage: {
+    totalDurationSec: number;
+    totalTokens: number;
+    consecutiveErrors: number;
+    turnCount: number;
+  };
+  limits: BudgetPolicy;
+}
+
+export interface PresetMetricsRow {
+  debatePreset: string;
+  sessions: number;
+  completedSessions: number;
+  turns: number;
+  firstPassVerifyRate: number | null;
+  avgRoundsToComplete: number;
+  p50LatencyMs: number;
+  p95LatencyMs: number;
+  contextSavingPct: number;
+  totalTokens: number;
+  estimatedTurns: number;
+}
+
+export interface ProviderMetricsRow {
+  providerId: string;
+  turns: number;
+  failedTurns: number;
+  successRate: number;
+  p50LatencyMs: number;
+  p95LatencyMs: number;
+  contextSavingPct: number;
+  totalTokens: number;
+  estimatedTurns: number;
+}
+
+/**
+ * Estimates tokens for mixed CJK/English text (~3.2 chars/token) when a provider
+ * does not return native token usage fields.
+ */
+export function estimateTokensFromChars(chars: number): number {
+  const n = Math.max(0, Number(chars) || 0);
+  return n === 0 ? 0 : Math.ceil(n / 3.2);
+}
+
+export function computePercentile(values: number[], percentile: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = Math.min(sorted.length - 1, Math.max(0, Math.ceil((percentile / 100) * sorted.length) - 1));
+  return Math.round(sorted[rank]!);
+}
+
+export interface RecordTurnTelemetryInput {
+  sessionId: string | null;
+  messageId?: string | null;
+  agentId: string;
+  providerId: string;
+  model?: string;
+  debatePreset?: string;
+  ok: boolean;
+  durationMs: number;
+  promptChars: number;
+  replyChars: number;
+  contextMode?: string;
+  contextChars?: number;
+  estimatedFullChars?: number;
+  nativeInputTokens?: number | null;
+  nativeOutputTokens?: number | null;
+  errorCode?: string | null;
+  verifyPassed?: boolean | null;
+}
+
+/**
+ * Records authentic turn telemetry into both `turn_telemetry` (v3.1) and `telemetry_events` (v3.0 compat).
+ */
+export function recordTurnTelemetry(store: AgentBridgeStore, input: RecordTurnTelemetryInput): TurnTelemetry {
+  const hasNative =
+    typeof input.nativeInputTokens === 'number' &&
+    input.nativeInputTokens >= 0 &&
+    typeof input.nativeOutputTokens === 'number' &&
+    input.nativeOutputTokens >= 0;
+
+  const estInputTokens = hasNative ? Math.round(input.nativeInputTokens!) : estimateTokensFromChars(input.promptChars);
+  const estOutputTokens = hasNative ? Math.round(input.nativeOutputTokens!) : estimateTokensFromChars(input.replyChars);
+  const contextChars = Math.max(0, input.contextChars ?? 0);
+  const estimatedFullChars = Math.max(contextChars, input.estimatedFullChars ?? contextChars);
+  const contextSavedChars = Math.max(0, estimatedFullChars - contextChars);
+
+  // Maintain v3.0 telemetry_events table for backward compatibility
+  store.addTelemetry({
+    sessionId: input.sessionId,
+    agentId: input.agentId,
+    providerId: input.providerId,
+    ok: input.ok,
+    durationMs: Math.max(0, Math.round(input.durationMs)),
+    contextMode: input.contextMode || 'empty',
+    contextChars,
+    estimatedFullChars,
+    inputTokens: estInputTokens,
+    outputTokens: estOutputTokens,
+    errorCode: input.ok ? null : input.errorCode || 'error',
+  });
+
+  return store.addTurnTelemetry({
+    sessionId: input.sessionId,
+    messageId: input.messageId ?? null,
+    agentId: input.agentId,
+    providerId: input.providerId,
+    model: input.model || '',
+    debatePreset: input.debatePreset || 'balanced',
+    durationMs: Math.max(0, Math.round(input.durationMs)),
+    promptChars: Math.max(0, Math.round(input.promptChars)),
+    replyChars: Math.max(0, Math.round(input.replyChars)),
+    estInputTokens,
+    estOutputTokens,
+    estimated: !hasNative,
+    contextSavedChars,
+    verifyPassed: input.verifyPassed ?? null,
+  });
+}
+
+/**
+ * Evaluates a session's cumulative duration, estimated tokens, and consecutive failures
+ * against its configured `budgetPolicy`. Checked before every orchestrated turn.
+ */
+export function evaluateSessionBudget(store: AgentBridgeStore, sess: Session): BudgetEvaluation {
+  const limits: BudgetPolicy = {
+    ...DEFAULT_BUDGET_POLICY,
+    ...(sess.budgetPolicy || {}),
+  };
+
+  const turns = store.listTurnTelemetry({ sessionId: sess.id, limit: 500 });
+  const totalDurationMs = turns.reduce((acc, t) => acc + t.durationMs, 0);
+  const totalDurationSec = Math.round(totalDurationMs / 1000);
+  const totalTokens = turns.reduce((acc, t) => acc + t.estInputTokens + t.estOutputTokens, 0);
+  const consecutiveErrors = sess.consecutiveErrors || 0;
+
+  const exceededReasons: string[] = [];
+  if (totalDurationSec >= limits.maxTotalDurationSec) {
+    exceededReasons.push(`累计耗时 ${totalDurationSec}s 达到上限 ${limits.maxTotalDurationSec}s`);
+  }
+  if (totalTokens >= limits.maxEstimatedTokens) {
+    exceededReasons.push(`累计估算 Token ${totalTokens.toLocaleString()} 达到上限 ${limits.maxEstimatedTokens.toLocaleString()}`);
+  }
+  if (consecutiveErrors >= limits.maxConsecutiveFailures) {
+    exceededReasons.push(`连续失败 ${consecutiveErrors} 次达到熔断上限 ${limits.maxConsecutiveFailures} 次`);
+  }
+
+  return {
+    ok: exceededReasons.length === 0,
+    exceededReasons,
+    usage: {
+      totalDurationSec,
+      totalTokens,
+      consecutiveErrors,
+      turnCount: turns.length,
+    },
+    limits,
+  };
+}
+
+/**
+ * Extends v3.0 collaboration metrics with v3.1 per-preset and per-provider analytics:
+ * First-Pass Verification Rate, P50/P95 latency, context savings, and token usage.
+ */
+export function buildEnhancedCollaborationMetrics(store: AgentBridgeStore) {
+  const base = store.buildCollaborationMetrics();
+  const sessions = store.listSessions();
+  const turnTel = store.listTurnTelemetry({ limit: 2000 });
+
+  // Compute per-session first verification outcome (true/false/null)
+  const firstVerifyBySession = new Map<string, boolean>();
+  for (const s of sessions) {
+    const runs = store.listVerificationRuns(s.id, 20);
+    if (runs.length > 0) {
+      firstVerifyBySession.set(s.id, Boolean(runs[0]!.ok));
+    }
+  }
+
+  const totalVerifiedSessions = firstVerifyBySession.size;
+  const totalFirstPassSessions = Array.from(firstVerifyBySession.values()).filter(Boolean).length;
+  const overallFirstPassVerifyRate =
+    totalVerifiedSessions > 0 ? Math.round((totalFirstPassSessions / totalVerifiedSessions) * 100) : null;
+
+  const allDurations = turnTel.map((t) => t.durationMs).filter((d) => d > 0);
+  const overallP50 = computePercentile(allDurations, 50);
+  const overallP95 = computePercentile(allDurations, 95);
+  const totalEstimatedTokens = turnTel.reduce((acc, t) => acc + t.estInputTokens + t.estOutputTokens, 0);
+
+  // Group by debatePreset
+  const presetKeys = new Set<string>();
+  for (const s of sessions) presetKeys.add(s.debatePreset);
+  for (const t of turnTel) presetKeys.add(t.debatePreset);
+
+  const byPreset: PresetMetricsRow[] = Array.from(presetKeys).map((preset) => {
+    const pSessions = sessions.filter((s) => s.debatePreset === preset);
+    const pCompleted = pSessions.filter((s) => s.status === 'completed');
+    const pTurns = turnTel.filter((t) => t.debatePreset === preset);
+    const durations = pTurns.map((t) => t.durationMs).filter((d) => d > 0);
+
+    const verifiedList = pSessions
+      .map((s) => firstVerifyBySession.get(s.id))
+      .filter((v): v is boolean => typeof v === 'boolean');
+    const firstPassRate =
+      verifiedList.length > 0 ? Math.round((verifiedList.filter(Boolean).length / verifiedList.length) * 100) : null;
+
+    const totalSaved = pTurns.reduce((a, t) => a + t.contextSavedChars, 0);
+    const totalFull = pTurns.reduce((a, t) => a + t.promptChars + t.contextSavedChars, 0);
+    const totalTokens = pTurns.reduce((a, t) => a + t.estInputTokens + t.estOutputTokens, 0);
+
+    return {
+      debatePreset: preset,
+      sessions: pSessions.length,
+      completedSessions: pCompleted.length,
+      turns: pTurns.length,
+      firstPassVerifyRate: firstPassRate,
+      avgRoundsToComplete:
+        pCompleted.length > 0
+          ? Number((pCompleted.reduce((a, s) => a + s.currentRound, 0) / pCompleted.length).toFixed(1))
+          : 0,
+      p50LatencyMs: computePercentile(durations, 50),
+      p95LatencyMs: computePercentile(durations, 95),
+      contextSavingPct: totalFull > 0 ? Math.round((totalSaved / totalFull) * 100) : 0,
+      totalTokens,
+      estimatedTurns: pTurns.filter((t) => t.estimated).length,
+    };
+  });
+
+  // Group by providerId
+  const providerKeys = new Set<string>();
+  for (const ag of base.agents) providerKeys.add(ag.providerId);
+  for (const t of turnTel) providerKeys.add(t.providerId);
+
+  const byProvider: ProviderMetricsRow[] = Array.from(providerKeys).map((providerId) => {
+    const pTurns = turnTel.filter((t) => t.providerId === providerId);
+    const matchingAgents = base.agents.filter((a) => a.providerId === providerId);
+    const turns = Math.max(
+      pTurns.length,
+      matchingAgents.reduce((acc, a) => acc + a.turns, 0)
+    );
+    const failedTurns = matchingAgents.reduce((acc, a) => acc + a.failedTurns, 0);
+    const totalAttempts = turns + failedTurns;
+    const durations = pTurns.map((t) => t.durationMs).filter((d) => d > 0);
+    const totalSaved = pTurns.reduce((a, t) => a + t.contextSavedChars, 0);
+    const totalFull = pTurns.reduce((a, t) => a + t.promptChars + t.contextSavedChars, 0);
+    const totalTokens = pTurns.reduce((a, t) => a + t.estInputTokens + t.estOutputTokens, 0);
+
+    return {
+      providerId,
+      turns,
+      failedTurns,
+      successRate: totalAttempts > 0 ? Math.round((turns / totalAttempts) * 100) : 100,
+      p50LatencyMs: computePercentile(durations, 50),
+      p95LatencyMs: computePercentile(durations, 95),
+      contextSavingPct: totalFull > 0 ? Math.round((totalSaved / totalFull) * 100) : 0,
+      totalTokens,
+      estimatedTurns: pTurns.filter((t) => t.estimated).length,
+    };
+  });
+
+  return {
+    ...base,
+    summary: {
+      ...base.summary,
+      firstPassVerifyRate: overallFirstPassVerifyRate,
+      p50LatencyMs: overallP50,
+      p95LatencyMs: overallP95,
+      totalEstimatedTokens,
+    },
+    byPreset,
+    byProvider,
+  };
+}
