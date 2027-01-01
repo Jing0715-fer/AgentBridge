@@ -648,3 +648,34 @@ export const ControlPlaneEventSchema = z.object({
   createdAt: z.string(),
 });
 export type ControlPlaneEvent = z.infer<typeof ControlPlaneEventSchema>;
+
+// ==================== v3.2: FAILURE SNAPSHOTS & PITFALL MEMORY ====================
+
+export const FailureSnapshotSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  round: z.number().int().nonnegative(),
+  reason: z.string(),
+  gitHead: z.string().nullable().default(null),
+  dirtyDiff: z.string().default(''),
+  verifyRunId: z.string().nullable().default(null),
+  errorSignature: z.string().default(''),
+  errorExcerpt: z.string().default(''),
+  createdAt: z.string(),
+});
+export type FailureSnapshot = z.infer<typeof FailureSnapshotSchema>;
+
+export const PitfallEntrySchema = z.object({
+  id: z.string(),
+  repoKey: z.string(),
+  sessionId: z.string().nullable().default(null),
+  errorSignature: z.string(),
+  command: z.string().default(''),
+  symptom: z.string(),
+  fixSummary: z.string(),
+  files: z.array(z.string()).default([]),
+  hitCount: z.number().int().positive().default(1),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type PitfallEntry = z.infer<typeof PitfallEntrySchema>;

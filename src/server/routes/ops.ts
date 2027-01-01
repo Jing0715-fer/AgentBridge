@@ -354,6 +354,42 @@ export function createOpsRoutes(ctx: AppContext): Hono {
     return c.json({ deleted: c.req.param('id') });
   });
 
+  // v3.2 Repository-Level Pitfall Memory
+  app.get('/api/pitfalls', (c) => {
+    const workspaceDir = (c.req.query('workspaceDir') || '').trim();
+    const q = (c.req.query('q') || '').trim();
+    const limit = Number(c.req.query('limit') || 30);
+    const items =
+      workspaceDir && q
+        ? ctx.store.searchPitfalls(workspaceDir, q, limit)
+        : ctx.store.listPitfallEntries(workspaceDir || undefined, limit);
+    return c.json({ pitfalls: items });
+  });
+
+  app.post('/api/pitfalls', async (c) => {
+    const raw = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!raw || typeof raw.symptom !== 'string' || typeof raw.fixSummary !== 'string') {
+      return c.json({ error: '请提供 symptom 与 fixSummary 字段' }, 400);
+    }
+    const ws = String(raw.workspaceDir || ctx.store.getConfig().writePolicy.defaultWorkspace || '').trim();
+    if (!ws) return c.json({ error: '请提供 workspaceDir' }, 400);
+    const entry = ctx.store.upsertPitfallEntry({
+      workspaceDir: ws,
+      sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : null,
+      errorSignature: typeof raw.errorSignature === 'string' && raw.errorSignature.trim() ? raw.errorSignature.trim() : uid('pit_sig'),
+      command: typeof raw.command === 'string' ? raw.command : '',
+      symptom: raw.symptom,
+      fixSummary: raw.fixSummary,
+      files: Array.isArray(raw.files) ? raw.files.map(String) : [],
+    });
+    return c.json(entry, 201);
+  });
+
+  app.delete('/api/pitfalls/:id', (c) => {
+    const ok = ctx.store.deletePitfallEntry(c.req.param('id'));
+    return ok ? c.json({ deleted: c.req.param('id') }) : c.json({ error: 'Pitfall entry not found' }, 404);
+  });
+
   // Config & Webhook
   app.patch('/api/config', async (c) => {
     const body = (await c.req.json().catch(() => null)) as Record<string, any> | null;

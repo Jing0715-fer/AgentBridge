@@ -387,6 +387,117 @@ export function createSessionRoutes(ctx: AppContext): Hono {
     }
   });
 
+  // ==================== v3.2: FAILURE SNAPSHOTS & FORK-FROM-FAILURE ====================
+
+  app.get('/api/sessions/:id/failure-snapshots', (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const limit = Number(c.req.query('limit') || 20);
+    return c.json({ snapshots: ctx.store.listFailureSnapshots(sess.id, limit) });
+  });
+
+  app.post('/api/sessions/:id/fork-from-failure', async (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      snapshotId?: string;
+      title?: string;
+      isolationMode?: 'shared' | 'git_worktree';
+      autoStart?: boolean;
+    };
+
+    const snap = body.snapshotId
+      ? ctx.store.getFailureSnapshot(body.snapshotId)
+      : ctx.store.listFailureSnapshots(sess.id, 1)[0] || null;
+    if (!snap || snap.sessionId !== sess.id) {
+      return c.json({ error: '未找到该会话对应的失败现场快照' }, 404);
+    }
+
+    const baseRepoDir = sess.worktree?.baseRepoDir || sess.workspaceDir;
+    const isolationMode = body.isolationMode ?? (baseRepoDir ? 'git_worktree' : 'shared');
+    const ts = nowIso();
+    const forkedTitle =
+      (body.title || '').trim() || `[失败回放 · R${snap.round}] ${sess.title}`.slice(0, 64);
+
+    const replayGoal = [
+      `从会话 ${sess.id} 第 ${snap.round} 轮失败现场快照 (${snap.id}) 分叉重试。`,
+      `原始目标：${sess.goal || sess.title}`,
+      `失败原因：${snap.reason} (sig=${snap.errorSignature})`,
+      snap.gitHead ? `基线提交：${snap.gitHead}` : '',
+      snap.errorExcerpt ? `失败摘录：\n${snap.errorExcerpt.slice(0, 900)}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    let forked: Session = {
+      ...sess,
+      id: uid('sess'),
+      title: forkedTitle,
+      autoTitle: false,
+      goal: replayGoal,
+      workspaceDir: baseRepoDir,
+      silentContract: true,
+      requireVerifyBeforeConsensus: Boolean(sess.autoVerifyCmd),
+      currentRound: 0,
+      status: 'idle',
+      currentSpeaker: null,
+      turnEpoch: 0,
+      stepOnly: false,
+      consecutiveErrors: 0,
+      consensusVotes: [],
+      consensusScores: {},
+      providerThreads: {},
+      geminiConversationUrl: null,
+      geminiPromptInjectedAt: null,
+      agentCursors: {},
+      activeBlindBatch: null,
+      lastAutoVerifyFingerprint: null,
+      forkedFromSessionId: sess.id,
+      forkedAtMessageId: null,
+      digest: null,
+      isolationMode,
+      worktree: null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+
+    ctx.store.upsertSession(forked);
+    ctx.sse.broadcast('session_created', forked);
+
+    let worktreeProvisioned = false;
+    if (isolationMode === 'git_worktree' && baseRepoDir) {
+      try {
+        const prov = await ctx.worktrees.provision(forked.id, {
+          baseRepoDir,
+          baseRef: snap.gitHead || undefined,
+        });
+        forked = prov.session;
+        worktreeProvisioned = true;
+      } catch {
+        // Non-git workspace or unavailable ref: keep shared workspace fallback
+      }
+    }
+
+    const tr = ctx.store.addTrace({
+      level: 'info',
+      sessionId: forked.id,
+      messageId: null,
+      senderId: 'replay',
+      targetId: snap.id,
+      summary: `已从失败快照 ${snap.id} 分叉新会话 ${forked.id} (worktree=${worktreeProvisioned})`,
+    });
+    ctx.sse.broadcast('trace', tr);
+
+    if (body.autoStart) {
+      try {
+        ctx.orchestrator.startSession(forked.id);
+      } catch {}
+    }
+
+    return c.json({ session: forked, snapshot: snap, worktreeProvisioned }, 201);
+  });
+
   app.post('/api/turns/:turnId/abort', (c) => {
     const ok = ctx.orchestrator.abortTurn(c.req.param('turnId'));
     return c.json({ ok, activeTurns: ctx.activeTurns.list() }, ok ? 200 : 404);
@@ -407,9 +518,11 @@ export function createSessionRoutes(ctx: AppContext): Hono {
       brief,
       pinned: ctx.store.listBlackboardPins(sess.id),
       verificationRuns: ctx.store.listVerificationRuns(sess.id),
+      failureSnapshots: ctx.store.listFailureSnapshots(sess.id, 10),
       stateTransitions: ctx.store.listStateTransitions(sess.id),
       digest: sess.digest,
       workspaceLedger: ctx.store.listLedger(ws, 12),
+      pitfalls: ws ? ctx.store.listPitfallEntries(sess.worktree?.baseRepoDir || ws, 10) : [],
     });
   });
 

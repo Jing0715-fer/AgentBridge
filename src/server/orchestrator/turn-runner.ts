@@ -1,10 +1,11 @@
 import type { Message, Session } from '../../shared/schemas.js';
+import { getGitDiffContext, getGitWorkspaceContext } from '../git/git-context.js';
 import type { ActiveTurnRegistry } from '../runners/process-runner.js';
 import type { SseBroker } from '../sse/broker.js';
 import type { AgentBridgeStore } from '../storage/db.js';
 import { evaluateSessionBudget } from '../telemetry/metrics-budget.js';
 import { nowIso, uid } from '../utils/ids.js';
-import type { AutoVerifyController } from './auto-verify-controller.js';
+import { computeVerifyErrorSignature, type AutoVerifyController } from './auto-verify-controller.js';
 import { parseOrchestrationDirectives } from './directive-parser.js';
 import { buildSessionDigest } from './digest-adr.js';
 import { recordStateTransition } from './state-machine.js';
@@ -412,6 +413,7 @@ export class SessionTurnRunner {
       }
 
       const run = outcome.run;
+      const priorRuns = store.listVerificationRuns(latest.id, 10);
       store.addVerificationRun(run);
       store.markLatestTurnTelemetryVerify(latest.id, run.ok);
       latest.lastAutoVerifyFingerprint = outcome.fingerprint;
@@ -425,6 +427,79 @@ export class SessionTurnRunner {
         sourceTransport: 'system-banner',
         bypassRateLimit: true,
       });
+
+      // v3.2: Capture FailureSnapshot on failed verify, or auto-extract Pitfall on FAIL -> PASS
+      const activeWs = latest.workspaceDir || config.writePolicy.defaultWorkspace;
+      if (outcome.status !== 'passed') {
+        const gitCtx = activeWs ? await getGitWorkspaceContext(activeWs).catch(() => null) : null;
+        const diffCtx = activeWs ? await getGitDiffContext(activeWs, { maxChars: 16_000 }).catch(() => null) : null;
+        const headCommit =
+          gitCtx?.recentCommits?.[0]?.split(/\s+/)[0]?.trim() || latest.worktree?.baseCommit || null;
+        const snap = store.addFailureSnapshot({
+          sessionId: latest.id,
+          round: latest.currentRound,
+          reason:
+            outcome.status === 'circuit_break'
+              ? `连续 ${outcome.repeatCount} 次相同报错熔断`
+              : `验证门禁失败 (exit ${run.exitCode})`,
+          gitHead: headCommit,
+          dirtyDiff: diffCtx?.diffText || '',
+          verifyRunId: run.id,
+          errorSignature: outcome.errorSignature,
+          errorExcerpt: outPreview,
+        });
+        const tr = store.addTrace({
+          level: 'warn',
+          sessionId: latest.id,
+          messageId: null,
+          senderId: 'verify-gate',
+          targetId: snap.id,
+          summary: `已捕获失败现场快照 ${snap.id} (round=${snap.round}, sig=${snap.errorSignature})`,
+        });
+        sse.broadcast('trace', tr);
+      } else {
+        const lastFailed = priorRuns.find((r) => !r.ok);
+        if (lastFailed && activeWs) {
+          const pitfallRepo = latest.worktree?.baseRepoDir || activeWs;
+          const diffCtx = await getGitDiffContext(activeWs, { maxChars: 4000 }).catch(() => null);
+          const recentWrites = store
+            .listWriteProposals({ sessionId: latest.id, limit: 12 })
+            .filter((w) => w.status === 'approved' || w.status === 'auto_approved');
+          const touchedFiles = Array.from(
+            new Set([
+              ...recentWrites.map((w) => w.targetPath),
+              ...(diffCtx?.stat
+                ? diffCtx.stat
+                    .split(/\r?\n/)
+                    .map((l) => l.split('|')[0]?.trim() || '')
+                    .filter(Boolean)
+                : []),
+            ])
+          ).slice(0, 12);
+          const symptom =
+            [lastFailed.stderr, lastFailed.stdout].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().slice(0, 300) ||
+            `命令 ${lastFailed.command} 退出码 ${lastFailed.exitCode}`;
+          const fixSummary = `第 ${latest.currentRound} 轮修复后 \`${run.command}\` 验证通过${touchedFiles.length > 0 ? `，涉及文件：${touchedFiles.slice(0, 5).join(', ')}` : ''}`;
+          const pitfall = store.upsertPitfallEntry({
+            workspaceDir: pitfallRepo,
+            sessionId: latest.id,
+            errorSignature: computeVerifyErrorSignature(lastFailed),
+            command: lastFailed.command,
+            symptom,
+            fixSummary,
+            files: touchedFiles,
+          });
+          const tr = store.addTrace({
+            level: 'info',
+            sessionId: latest.id,
+            messageId: null,
+            senderId: 'pitfall-memory',
+            targetId: pitfall.id,
+            summary: `已从 FAIL → PASS 闭环自动沉淀仓库级 Pitfall 经验 (${pitfall.id}, hits=${pitfall.hitCount})`,
+          });
+          sse.broadcast('trace', tr);
+        }
+      }
 
       if (outcome.status === 'circuit_break') {
         recordStateTransition(store, latest, 'paused', `验证门禁连续 ${outcome.repeatCount} 次相同报错熔断`);

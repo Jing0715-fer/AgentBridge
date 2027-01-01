@@ -170,6 +170,9 @@ async function formatSessionBriefText(store: AgentBridgeStore, brief: SessionBri
         lines.push(`  ◆ ${l.title}: ${l.summary.slice(0, 140)}`);
       }
     }
+
+    const pitfallBlock = buildRepoPitfallBlock(store, sess);
+    if (pitfallBlock) lines.push(pitfallBlock);
   }
 
   if (brief && brief.artifacts.length > 0) {
@@ -187,6 +190,20 @@ async function formatSessionBriefText(store: AgentBridgeStore, brief: SessionBri
     }
   }
 
+  return lines.join('\n');
+}
+
+function buildRepoPitfallBlock(store: AgentBridgeStore, sess: Session): string {
+  const ws = resolveSessionWorkspace(store, sess);
+  const pitfallRepo = sess.worktree?.baseRepoDir || ws;
+  if (!pitfallRepo) return '';
+  const pitfalls = store.searchPitfalls(pitfallRepo, `${sess.title} ${sess.goal} ${sess.autoVerifyCmd}`, 3);
+  if (pitfalls.length === 0) return '';
+  const lines = ['- 仓库级历史避坑记忆 (Pitfall Memory，优先规避同类报错):'];
+  for (const p of pitfalls) {
+    const filesHint = p.files.length > 0 ? ` [${p.files.slice(0, 3).join(', ')}]` : '';
+    lines.push(`  ⚠ (${p.hitCount}次) ${p.symptom.slice(0, 120)} → 修复经验: ${p.fixSummary.slice(0, 150)}${filesHint}`);
+  }
   return lines.join('\n');
 }
 
@@ -232,17 +249,24 @@ export async function buildAgentContextPack(
   const rawFullChars = allBefore.reduce((acc, m) => acc + m.content.length + 16, 0);
 
   if (allBefore.length === 0) {
+    const initialParts: string[] = [];
+    const pitfallBlock = buildRepoPitfallBlock(store, sess);
+    if (pitfallBlock) initialParts.push(`【会话背景摘要（跨轮次自动压缩）】\n${pitfallBlock}`);
     const initialDiff = await buildLiveGitDiffSection(store, agentId, sess, 2000);
-    if (!initialDiff) return { mode: 'empty', contextText: '', stats: emptyStats };
+    if (initialDiff) initialParts.push(initialDiff);
+    if (initialParts.length === 0) return { mode: 'empty', contextText: '', stats: emptyStats };
+    const combined = initialParts.join('\n\n');
+    const mode = initialDiff && !pitfallBlock ? 'git_diff_only' : 'full_window';
     return {
-      mode: 'git_diff_only',
-      contextText: initialDiff,
+      mode,
+      contextText: combined,
       stats: {
         ...emptyStats,
-        mode: 'git_diff_only',
-        hasGitDiff: true,
-        contextChars: initialDiff.length,
-        estimatedFullChars: initialDiff.length,
+        mode,
+        hasBrief: Boolean(pitfallBlock),
+        hasGitDiff: Boolean(initialDiff),
+        contextChars: combined.length,
+        estimatedFullChars: combined.length,
       },
     };
   }

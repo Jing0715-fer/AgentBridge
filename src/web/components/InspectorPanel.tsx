@@ -11,7 +11,14 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import type { BlackboardPin, LedgerEntry, StateTransition, VerificationRun } from '@shared/schemas';
+import type {
+  BlackboardPin,
+  FailureSnapshot,
+  LedgerEntry,
+  PitfallEntry,
+  StateTransition,
+  VerificationRun,
+} from '@shared/schemas';
 import { apiFetch } from '@web/api/client';
 import { useAppStore } from '@web/store/useAppStore';
 import { formatTimeShort } from '@web/utils/markdown';
@@ -19,8 +26,10 @@ import { formatTimeShort } from '@web/utils/markdown';
 interface BlackboardPayload {
   pinned: BlackboardPin[];
   verificationRuns: VerificationRun[];
+  failureSnapshots?: FailureSnapshot[];
   stateTransitions: StateTransition[];
   workspaceLedger: LedgerEntry[];
+  pitfalls?: PitfallEntry[];
   digest: unknown;
 }
 
@@ -29,6 +38,7 @@ export function InspectorPanel() {
   const tab = useAppStore((s) => s.inspectorTab);
   const openInspectorTab = useAppStore((s) => s.openInspectorTab);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const setActiveSessionId = useAppStore((s) => s.setActiveSessionId);
   const sessions = useAppStore((s) => s.sessions);
   const traces = useAppStore((s) => s.traces);
   const agents = useAppStore((s) => s.agents);
@@ -372,6 +382,68 @@ export function InspectorPanel() {
                     </div>
                   )}
                 </section>
+
+                {/* v3.2 Failure Snapshots (One-Click Fork-from-Failure) */}
+                {(bb?.failureSnapshots || []).length > 0 && (
+                  <section className="card p-3 space-y-2">
+                    <div className="section-label">失败现场快照（一键 Fork 重试）</div>
+                    <div className="space-y-1.5">
+                      {(bb?.failureSnapshots || []).slice(0, 5).map((snap) => (
+                        <div
+                          key={snap.id}
+                          className="rounded-lg bg-elevated p-2.5 text-xs space-y-1.5 border border-danger/20"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-danger font-medium">
+                              R{snap.round} · {snap.errorSignature || snap.id}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!activeSessionId) return;
+                                try {
+                                  const res = await apiFetch<{ session: { id: string; title: string } }>(
+                                    `/api/sessions/${activeSessionId}/fork-from-failure`,
+                                    {
+                                      method: 'POST',
+                                      body: JSON.stringify({ snapshotId: snap.id, isolationMode: 'git_worktree' }),
+                                    }
+                                  );
+                                  setActiveSessionId(res.session.id);
+                                  pushToast({ level: 'success', message: `已从 R${snap.round} 快照分叉新 Worktree 会话` });
+                                } catch (err) {
+                                  pushToast({ level: 'error', message: err instanceof Error ? err.message : '分叉失败' });
+                                }
+                              }}
+                              className="btn btn-secondary btn-sm h-6 px-2 text-2xs"
+                            >
+                              Fork 重试
+                            </button>
+                          </div>
+                          <div className="text-fg-2 line-clamp-2">{snap.reason}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* v3.2 Repository Pitfall Memory */}
+                {(bb?.pitfalls || []).length > 0 && (
+                  <section className="card p-3 space-y-2">
+                    <div className="section-label">仓库级 Pitfall 避坑记忆</div>
+                    <div className="space-y-1.5">
+                      {(bb?.pitfalls || []).slice(0, 5).map((p) => (
+                        <div key={p.id} className="rounded-lg bg-elevated p-2.5 text-xs space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-warning truncate">{p.symptom}</span>
+                            <span className="chip tone-neutral font-mono shrink-0">{p.hitCount}次</span>
+                          </div>
+                          <div className="text-fg-2 leading-relaxed">{p.fixSummary}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
 
                 {/* Decision Ledger */}
                 <section className="card p-3 space-y-2.5">
