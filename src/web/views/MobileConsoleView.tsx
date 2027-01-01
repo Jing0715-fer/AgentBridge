@@ -26,6 +26,8 @@ interface MobileDeliveryQueueEntry {
   status: string;
   currentRound: number;
   maxRounds: number;
+  riskTier?: 'low' | 'medium' | 'high';
+  riskReasons?: string[];
   worktree: {
     baseRepoDir: string;
     worktreePath: string;
@@ -371,6 +373,21 @@ export function MobileConsoleView() {
                           </span>
                         ) : (
                           <span className="chip tone-neutral">尚未运行验证</span>
+                        )}
+                        {item.riskTier && (
+                          <span
+                            data-testid="mobile-delivery-risk"
+                            data-risk-tier={item.riskTier}
+                            className={`chip ${
+                              item.riskTier === 'high'
+                                ? 'tone-danger'
+                                : item.riskTier === 'low'
+                                  ? 'tone-success'
+                                  : 'tone-warning'
+                            }`}
+                          >
+                            风险: {item.riskTier.toUpperCase()}
+                          </span>
                         )}
                         {item.diff && (
                           <span className={`chip ${item.diff.hasConflicts ? 'tone-danger' : 'tone-success'}`}>

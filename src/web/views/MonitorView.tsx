@@ -104,6 +104,54 @@ export function MonitorView() {
               ))}
             </div>
 
+            {/* v3.3 Comparative A/B & ROI Benchmarks */}
+            {metrics.comparisons && (
+              <div className="card overflow-hidden">
+                <div className="px-4 py-3 border-b border-line flex items-center justify-between">
+                  <span className="text-ui font-semibold text-fg">v3.3 收益对照基准 (A/B & ROI)</span>
+                  <span className="section-label">Before / After</span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-line text-xs">
+                  <div className="p-4 space-y-1">
+                    <div className="section-label">静默契约 Token 对照</div>
+                    <div className="font-mono text-fg tabular-nums">
+                      ON: {metrics.comparisons.silentContract.onAvgTokensPerGreenDelivery !== null ? Number(metrics.comparisons.silentContract.onAvgTokensPerGreenDelivery).toLocaleString() : '-'} · OFF: {metrics.comparisons.silentContract.offAvgTokensPerGreenDelivery !== null ? Number(metrics.comparisons.silentContract.offAvgTokensPerGreenDelivery).toLocaleString() : '-'}
+                    </div>
+                    <div className="text-fg-muted">
+                      会话 {metrics.comparisons.silentContract.onSessions} / {metrics.comparisons.silentContract.offSessions}
+                    </div>
+                  </div>
+                  <div className="p-4 space-y-1">
+                    <div className="section-label">Pitfall 经验库命中</div>
+                    <div className="font-mono text-fg tabular-nums">
+                      {metrics.comparisons.pitfalls.entryCount} 条 · {metrics.comparisons.pitfalls.totalHits} 次命中
+                    </div>
+                    <div className="text-fg-muted">
+                      首验通过率: {metrics.comparisons.pitfalls.firstPassVerifyRate !== null ? `${metrics.comparisons.pitfalls.firstPassVerifyRate}%` : '-'}
+                    </div>
+                  </div>
+                  <div className="p-4 space-y-1">
+                    <div className="section-label">Visual Verify 视觉拦截</div>
+                    <div className="font-mono text-fg tabular-nums">
+                      共 {metrics.comparisons.visualVerify.totalRuns} 次 · 拦截 {metrics.comparisons.visualVerify.failedRuns} 次
+                    </div>
+                    <div className="text-fg-muted">
+                      基线差异回归: {metrics.comparisons.visualVerify.diffRegressions} 次
+                    </div>
+                  </div>
+                  <div className="p-4 space-y-1">
+                    <div className="section-label">Fork-from-Failure 挽救率</div>
+                    <div className="font-mono text-fg tabular-nums">
+                      Fork: {metrics.comparisons.forkReplay.forkedCompletionRate !== null ? `${metrics.comparisons.forkReplay.forkedCompletionRate}%` : '-'} · 常规: {metrics.comparisons.forkReplay.standardCompletionRate !== null ? `${metrics.comparisons.forkReplay.standardCompletionRate}%` : '-'}
+                    </div>
+                    <div className="text-fg-muted">
+                      样本 {metrics.comparisons.forkReplay.forkedSessions} / {metrics.comparisons.forkReplay.standardSessions}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* v3.1 Preset & Provider Comparison Cards */}
             {(byPreset.length > 0 || byProvider.length > 0) && (
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">

@@ -2,11 +2,11 @@
 """
 Headless Playwright Visual Verify runner for AgentBridge VerificationGate.
 Captures a full-page screenshot, collects console/page errors, verifies required
-DOM selectors are visible, and measures horizontal layout overflow.
+DOM selectors are visible, measures horizontal layout overflow, and optionally
+computes pixel diff ratio + highlighted diff PNG against a golden baseline.
 """
 import argparse
 import json
-import sys
 from pathlib import Path
 
 
@@ -16,6 +16,8 @@ def main() -> int:
     parser.add_argument("--width", type=int, default=1440)
     parser.add_argument("--height", type=int, default=900)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--baseline", default="")
+    parser.add_argument("--diff-out", default="")
     parser.add_argument("--selectors-json", default="[]")
     parser.add_argument("--wait-ms", type=int, default=300)
     parser.add_argument("--timeout-ms", type=int, default=20000)
@@ -83,8 +85,57 @@ def main() -> int:
         print(json.dumps({"error": f"Visual verify execution failed: {exc}"}))
         return 1
 
+    diff_ratio = None
+    diff_pixels = None
+    diff_path_str = None
+    baseline_arg = (args.baseline or "").strip()
+    diff_out_arg = (args.diff_out or "").strip()
+    if baseline_arg and Path(baseline_arg).exists():
+        try:
+            from PIL import Image, ImageChops
+
+            base_img = Image.open(baseline_arg).convert("RGBA")
+            curr_img = Image.open(str(out_path)).convert("RGBA")
+            w = max(base_img.width, curr_img.width)
+            h = max(base_img.height, curr_img.height)
+            if base_img.size != (w, h):
+                canvas_b = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                canvas_b.paste(base_img, (0, 0))
+                base_img = canvas_b
+            if curr_img.size != (w, h):
+                canvas_c = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                canvas_c.paste(curr_img, (0, 0))
+                curr_img = canvas_c
+
+            diff = ImageChops.difference(base_img, curr_img)
+            raw = diff.tobytes()
+            total_pixels = w * h
+            changed = 0
+            for i in range(0, len(raw), 4):
+                if raw[i] > 12 or raw[i + 1] > 12 or raw[i + 2] > 12 or raw[i + 3] > 12:
+                    changed += 1
+            diff_pixels = changed
+            diff_ratio = round(changed / total_pixels, 6) if total_pixels > 0 else 0.0
+
+            if diff_out_arg and changed > 0:
+                diff_out = Path(diff_out_arg)
+                diff_out.parent.mkdir(parents=True, exist_ok=True)
+                overlay = curr_img.convert("RGB")
+                mask = diff.convert("L").point(lambda v: 255 if v > 12 else 0)
+                red = Image.new("RGB", (w, h), (239, 68, 68))
+                blended = Image.composite(red, overlay, mask)
+                blended.save(str(diff_out))
+                diff_path_str = str(diff_out)
+        except Exception:
+            diff_ratio = None
+            diff_pixels = None
+            diff_path_str = None
+
     payload = {
         "screenshotPath": str(out_path),
+        "diffPath": diff_path_str,
+        "diffRatio": diff_ratio,
+        "diffPixels": diff_pixels,
         "consoleErrors": console_errors[:30],
         "pageErrors": page_errors[:30],
         "missingSelectors": missing_selectors[:30],

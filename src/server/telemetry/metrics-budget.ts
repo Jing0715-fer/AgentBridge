@@ -284,6 +284,67 @@ export function buildEnhancedCollaborationMetrics(store: AgentBridgeStore) {
     /熔断|budget|circuit|重复报错/i.test(tr.summary || '')
   ).length;
 
+  // v3.3 Comparative A/B & ROI Benchmarks
+  const sessionById = new Map(sessions.map((s) => [s.id, s]));
+  const avgOrNull = (arr: number[]) =>
+    arr.length > 0 ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null;
+
+  const silentOnGreenTokens: number[] = [];
+  const silentOffGreenTokens: number[] = [];
+  for (const d of greenDeliveries) {
+    const tok = tokensBySession.get(d.sessionId) || 0;
+    if (tok <= 0) continue;
+    const sess = sessionById.get(d.sessionId);
+    if (sess?.silentContract) silentOnGreenTokens.push(tok);
+    else silentOffGreenTokens.push(tok);
+  }
+
+  const pitfalls = store.listPitfallEntries(undefined, 200);
+  const pitfallTotalHits = pitfalls.reduce((acc, p) => acc + (p.hitCount || 0), 0);
+
+  const visualRuns = store.listAllVisualVerifyRuns(500);
+  const visualFailedRuns = visualRuns.filter((v) => !v.ok).length;
+  const visualDiffRegressions = visualRuns.filter(
+    (v) => typeof v.diffRatio === 'number' && v.diffRatio > 0.02
+  ).length;
+
+  const forkedSessions = sessions.filter((s) => Boolean(s.forkedFromSessionId));
+  const standardSessions = sessions.filter((s) => !s.forkedFromSessionId);
+  const forkedCompletionRate =
+    forkedSessions.length > 0
+      ? Math.round((forkedSessions.filter((s) => s.status === 'completed').length / forkedSessions.length) * 100)
+      : null;
+  const standardCompletionRate =
+    standardSessions.length > 0
+      ? Math.round((standardSessions.filter((s) => s.status === 'completed').length / standardSessions.length) * 100)
+      : null;
+
+  const comparisons = {
+    silentContract: {
+      onSessions: sessions.filter((s) => s.silentContract).length,
+      offSessions: sessions.filter((s) => !s.silentContract).length,
+      onAvgTokensPerGreenDelivery: avgOrNull(silentOnGreenTokens),
+      offAvgTokensPerGreenDelivery: avgOrNull(silentOffGreenTokens),
+    },
+    pitfalls: {
+      entryCount: pitfalls.length,
+      totalHits: pitfallTotalHits,
+      firstPassVerifyRate: overallFirstPassVerifyRate,
+    },
+    visualVerify: {
+      totalRuns: visualRuns.length,
+      passedRuns: visualRuns.length - visualFailedRuns,
+      failedRuns: visualFailedRuns,
+      diffRegressions: visualDiffRegressions,
+    },
+    forkReplay: {
+      forkedSessions: forkedSessions.length,
+      forkedCompletionRate,
+      standardSessions: standardSessions.length,
+      standardCompletionRate,
+    },
+  };
+
   return {
     ...base,
     summary: {
@@ -296,6 +357,7 @@ export function buildEnhancedCollaborationMetrics(store: AgentBridgeStore) {
       avgTokensPerGreenDelivery,
       circuitBreakerIntercepts,
     },
+    comparisons,
     byPreset,
     byProvider,
   };

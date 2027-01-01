@@ -46,6 +46,25 @@ export interface IngestEventResult {
   reason: string;
 }
 
+export type DeliveryRiskTier = 'low' | 'medium' | 'high';
+
+export function classifyDeliveryRisk(
+  changedPaths: string[],
+  hasConflicts: boolean
+): { riskTier: DeliveryRiskTier; riskReasons: string[] } {
+  const reasons: string[] = [];
+  if (hasConflicts) reasons.push('存在合并冲突');
+  const highRe = /(?:^|\/)(?:auth|security|policy|routes|storage|db|migrations?|billing|permissions?)(?:\/|\.|$)/i;
+  const lowRe = /(?:^|\/)(?:docs?|tests?|__tests__)(?:\/|$)|\.(?:md|css|scss|txt|svg|png)$/i;
+  const hitsHigh = changedPaths.some((p) => highRe.test(p.replace(/\\/g, '/')));
+  if (hitsHigh) reasons.push('涉及安全/路由/存储核心路径');
+  if (reasons.length > 0) return { riskTier: 'high', riskReasons: reasons };
+  if (changedPaths.length > 0 && changedPaths.every((p) => lowRe.test(p.replace(/\\/g, '/')))) {
+    return { riskTier: 'low', riskReasons: ['仅涉及文档/测试/样式文件'] };
+  }
+  return { riskTier: 'medium', riskReasons: ['常规业务逻辑改动'] };
+}
+
 export interface DeliveryQueueEntry {
   sessionId: string;
   title: string;
@@ -55,6 +74,8 @@ export interface DeliveryQueueEntry {
   currentRound: number;
   maxRounds: number;
   worktree: NonNullable<Session['worktree']>;
+  riskTier: DeliveryRiskTier;
+  riskReasons: string[];
   latestVerification: {
     ok: boolean;
     command: string;
@@ -596,6 +617,8 @@ export class ControlPlaneTriggerEngine {
         diff = null;
       }
 
+      const { riskTier, riskReasons } = classifyDeliveryRisk(diff?.files.map((f) => f.path) || [], Boolean(diff?.hasConflicts));
+
       entries.push({
         sessionId: s.id,
         title: s.title,
@@ -605,6 +628,8 @@ export class ControlPlaneTriggerEngine {
         currentRound: s.currentRound,
         maxRounds: s.maxRounds,
         worktree: s.worktree!,
+        riskTier,
+        riskReasons,
         latestVerification: latest
           ? {
               ok: latest.ok,
@@ -620,6 +645,13 @@ export class ControlPlaneTriggerEngine {
       });
     }
 
-    return entries;
+    const tierRank: Record<DeliveryRiskTier, number> = { high: 0, medium: 1, low: 2 };
+    return entries.sort((a, b) => {
+      const ac = a.diff?.hasConflicts ? 0 : 1;
+      const bc = b.diff?.hasConflicts ? 0 : 1;
+      if (ac !== bc) return ac - bc;
+      if (tierRank[a.riskTier] !== tierRank[b.riskTier]) return tierRank[a.riskTier] - tierRank[b.riskTier];
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
   }
 }

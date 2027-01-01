@@ -145,8 +145,12 @@ def main() -> int:
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    return _json.loads(resp.read().decode("utf-8"))
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        return _json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as he:
+                    body = he.read().decode("utf-8", errors="replace")
+                    raise RuntimeError(f"POST {path_str} failed ({he.code}): {body}") from he
 
             sess = _api_post(
                 "/api/sessions",
@@ -181,10 +185,61 @@ def main() -> int:
             page.locator('[data-testid="mobile-tab-digests"]').click()
             page.locator('[data-testid="mobile-digest-card"]').first.wait_for(state="visible", timeout=5000)
 
+            # 5. Mobile `/mobile` route — Populated Deliveries tab (real isolated Git Worktree)
+            git_repo = Path(tmp_data) / "smoke-repo"
+            git_repo.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(git_repo), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.email", "smoke@agentbridge.local"], cwd=str(git_repo), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.name", "Smoke"], cwd=str(git_repo), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            (git_repo / "README.md").write_text("# smoke\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=str(git_repo), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=str(git_repo), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            # Authorize the isolated temp git_repo inside this ephemeral smoke server instance
+            patch_req = urllib.request.Request(
+                f"{base}/api/config",
+                data=_json.dumps({"writePolicy": {"defaultWorkspace": str(git_repo), "allowedDirs": [str(git_repo)]}}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="PATCH",
+            )
+            with urllib.request.urlopen(patch_req, timeout=10) as resp:
+                resp.read()
+
+            wt_sess = _api_post(
+                "/api/sessions",
+                {
+                    "title": "Mobile Delivery Smoke",
+                    "goal": "Verify mobile delivery approval queue",
+                    "workspaceDir": str(git_repo),
+                    "isolationMode": "git_worktree",
+                    "participants": ["gemini", "codex"],
+                    "debatePreset": "dev_pipeline",
+                },
+            )
+            page.locator('[data-testid="mobile-tab-deliveries"]').click()
+            page.locator('[data-testid="mobile-deliveries-refresh"]').click()
+            for sel in [
+                '[data-testid="mobile-delivery-card"]',
+                '[data-testid="mobile-delivery-risk"]',
+                '[data-testid="mobile-delivery-merge"]',
+                '[data-testid="mobile-delivery-keep"]',
+                '[data-testid="mobile-delivery-discard"]',
+            ]:
+                page.locator(sel).first.wait_for(state="visible", timeout=8000)
+
             populated_overflow = int(
                 page.evaluate("() => Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth))")
             )
             assert populated_overflow <= 4, f"Mobile populated-state horizontal overflow: {populated_overflow}px"
+            # Cleanup isolated worktree before deleting temp dir
+            req_del = urllib.request.Request(
+                f"{base}/api/sessions/{wt_sess['id']}/worktree?deleteBranch=true&status=abandoned",
+                method="DELETE",
+            )
+            try:
+                urllib.request.urlopen(req_del, timeout=10).close()
+            except Exception:
+                pass
 
             browser.close()
 

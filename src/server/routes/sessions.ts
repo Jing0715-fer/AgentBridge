@@ -530,6 +530,8 @@ export function createSessionRoutes(ctx: AppContext): Hono {
       assertSelectors?: string[];
       forbidConsoleErrors?: boolean;
       forbidHorizontalOverflow?: boolean;
+      compareBaseline?: boolean;
+      diffThreshold?: number;
       waitAfterLoadMs?: number;
       timeoutMs?: number;
       pythonBin?: string;
@@ -538,15 +540,27 @@ export function createSessionRoutes(ctx: AppContext): Hono {
     const effectiveUrl = (body.url || sess.visualVerify?.url || '').trim();
     if (!effectiveUrl) return c.json({ error: '请提供要验收的本机页面地址' }, 400);
 
+    const effectiveWidth = body.viewportWidth ?? sess.visualVerify?.viewportWidth ?? 1440;
+    const effectiveHeight = body.viewportHeight ?? sess.visualVerify?.viewportHeight ?? 900;
+    const compareBaseline = body.compareBaseline ?? sess.visualVerify?.compareBaseline ?? true;
+    const baseline = compareBaseline
+      ? ctx.store.findLatestPassVisualVerifyRun(sess.id, effectiveUrl, effectiveWidth, effectiveHeight)
+      : null;
+
     try {
       const vRun = await executeVisualVerification({
         sessionId: sess.id,
         dataDir: ctx.store.dataDir,
+        baselineRunId: baseline?.id ?? null,
+        baselinePath: baseline?.screenshotPath ?? null,
         config: {
           ...(sess.visualVerify || {}),
           ...body,
           enabled: true,
           url: effectiveUrl,
+          viewportWidth: effectiveWidth,
+          viewportHeight: effectiveHeight,
+          compareBaseline,
         },
       });
       ctx.store.addVisualVerifyRun(vRun);
@@ -580,6 +594,29 @@ export function createSessionRoutes(ctx: AppContext): Hono {
     const resolved = path.resolve(run.screenshotPath);
     if (!resolved.startsWith(artifactsRoot + path.sep) || !fs.existsSync(resolved)) {
       return c.json({ error: 'Screenshot file unavailable' }, 404);
+    }
+    const buf = fs.readFileSync(resolved);
+    return new Response(buf, {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'private, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
+
+  app.get('/api/sessions/:id/visual-verify/:runId/diff', (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const run = ctx.store.getVisualVerifyRun(c.req.param('runId'));
+    if (!run || run.sessionId !== sess.id || !run.diffPath) {
+      return c.json({ error: 'Visual verify diff image not found' }, 404);
+    }
+    const artifactsRoot = path.resolve(ctx.store.dataDir, 'visual-artifacts');
+    const resolved = path.resolve(run.diffPath);
+    if (!resolved.startsWith(artifactsRoot + path.sep) || !fs.existsSync(resolved)) {
+      return c.json({ error: 'Diff image file unavailable' }, 404);
     }
     const buf = fs.readFileSync(resolved);
     return new Response(buf, {

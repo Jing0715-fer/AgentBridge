@@ -16,6 +16,9 @@ const VISUAL_SCRIPT_PATH = path.join(REPO_ROOT, 'scripts', 'visual-verify.py');
 
 export interface VisualVerifyProbeResult {
   screenshotPath: string | null;
+  diffPath?: string | null;
+  diffRatio?: number | null;
+  diffPixels?: number | null;
   consoleErrors: string[];
   pageErrors: string[];
   missingSelectors: string[];
@@ -27,6 +30,8 @@ export interface RunVisualVerifyOptions {
   sessionId: string;
   dataDir: string;
   config: Partial<VisualVerifyConfig> & { url: string };
+  baselineRunId?: string | null;
+  baselinePath?: string | null;
   signal?: AbortSignal;
   /** Optional probe override for deterministic tests without spawning Chromium. */
   probeOverride?: (opts: {
@@ -108,9 +113,9 @@ export function resolvePlaywrightPythonBin(explicit?: string): string {
   const candidates = [
     explicit?.trim(),
     process.env.AGENT_BRIDGE_PLAYWRIGHT_PYTHON?.trim(),
-    path.resolve(REPO_ROOT, '..', 'gemini-pc-agent', '.venv', 'Scripts', 'python.exe'),
     path.resolve(REPO_ROOT, '.venv', 'Scripts', 'python.exe'),
     path.resolve(REPO_ROOT, '.venv', 'bin', 'python'),
+    path.resolve(REPO_ROOT, '..', 'gemini-pc-agent', '.venv', 'Scripts', 'python.exe'),
   ].filter((p): p is string => Boolean(p));
 
   for (const c of candidates) {
@@ -130,6 +135,11 @@ export function buildVisualVerifyMultimodalFeedback(run: VisualVerifyRun): strin
     `- 截图产物: ${screenshotUrl}`,
     `- 控制台报错: ${run.consoleErrors.length} | 未捕获异常: ${run.pageErrors.length} | 缺失选择器: ${run.missingSelectors.length} | 横向溢出: ${run.horizontalOverflowPx}px`,
   ];
+  if (typeof run.diffRatio === 'number') {
+    const pct = (run.diffRatio * 100).toFixed(2);
+    const diffUrl = run.diffPath ? ` · 差异图: /api/sessions/${run.sessionId}/visual-verify/${run.id}/diff` : '';
+    lines.push(`- 黄金基线像素差异: ${pct}% (${run.diffPixels ?? 0} px)${diffUrl}`);
+  }
   if (run.consoleErrors.length > 0) {
     lines.push(`- Console Errors: ${run.consoleErrors.slice(0, 4).join(' | ')}`);
   }
@@ -160,6 +170,9 @@ export async function runVisualVerifyGate(opts: RunVisualVerifyOptions): Promise
   const artifactsDir = path.join(opts.dataDir, 'visual-artifacts');
   fs.mkdirSync(artifactsDir, { recursive: true });
   const screenshotFile = path.join(artifactsDir, `${runId}.png`);
+  const diffFile = path.join(artifactsDir, `${runId}-diff.png`);
+  const useBaseline =
+    parsedCfg.compareBaseline !== false && Boolean(opts.baselinePath && fs.existsSync(opts.baselinePath));
   const startedAt = Date.now();
 
   const effectiveSelectors = resolveDefaultAssertSelectors(urlCheck.url, parsedCfg.assertSelectors);
@@ -175,25 +188,29 @@ export async function runVisualVerifyGate(opts: RunVisualVerifyOptions): Promise
     });
   } else {
     const pyBin = resolvePlaywrightPythonBin(parsedCfg.pythonBin);
+    const args = [
+      VISUAL_SCRIPT_PATH,
+      '--url',
+      urlCheck.url,
+      '--width',
+      String(parsedCfg.viewportWidth),
+      '--height',
+      String(parsedCfg.viewportHeight),
+      '--out',
+      screenshotFile,
+      '--selectors-json',
+      JSON.stringify(effectiveSelectors),
+      '--wait-ms',
+      String(parsedCfg.waitAfterLoadMs),
+      '--timeout-ms',
+      String(parsedCfg.timeoutMs),
+    ];
+    if (useBaseline && opts.baselinePath) {
+      args.push('--baseline', opts.baselinePath, '--diff-out', diffFile);
+    }
     const proc = await runProcess({
       command: pyBin,
-      args: [
-        VISUAL_SCRIPT_PATH,
-        '--url',
-        urlCheck.url,
-        '--width',
-        String(parsedCfg.viewportWidth),
-        '--height',
-        String(parsedCfg.viewportHeight),
-        '--out',
-        screenshotFile,
-        '--selectors-json',
-        JSON.stringify(effectiveSelectors),
-        '--wait-ms',
-        String(parsedCfg.waitAfterLoadMs),
-        '--timeout-ms',
-        String(parsedCfg.timeoutMs),
-      ],
+      args,
       cwd: REPO_ROOT,
       timeoutMs: parsedCfg.timeoutMs + 10_000,
       maxOutputBytes: 128 * 1024,
@@ -224,6 +241,12 @@ export async function runVisualVerifyGate(opts: RunVisualVerifyOptions): Promise
         typeof parsedJson.screenshotPath === 'string' && fs.existsSync(parsedJson.screenshotPath)
           ? parsedJson.screenshotPath
           : null,
+      diffPath:
+        typeof parsedJson.diffPath === 'string' && fs.existsSync(parsedJson.diffPath)
+          ? parsedJson.diffPath
+          : null,
+      diffRatio: typeof parsedJson.diffRatio === 'number' ? parsedJson.diffRatio : null,
+      diffPixels: typeof parsedJson.diffPixels === 'number' ? parsedJson.diffPixels : null,
       consoleErrors: Array.isArray(parsedJson.consoleErrors) ? parsedJson.consoleErrors.map(String) : [],
       pageErrors: Array.isArray(parsedJson.pageErrors) ? parsedJson.pageErrors.map(String) : [],
       missingSelectors: Array.isArray(parsedJson.missingSelectors) ? parsedJson.missingSelectors.map(String) : [],
@@ -246,10 +269,21 @@ export async function runVisualVerifyGate(opts: RunVisualVerifyOptions): Promise
   if (parsedCfg.forbidHorizontalOverflow && probe.horizontalOverflowPx > 4) {
     failedReasons.push(`横向溢出 ${probe.horizontalOverflowPx}px`);
   }
+  if (
+    typeof probe.diffRatio === 'number' &&
+    typeof parsedCfg.diffThreshold === 'number' &&
+    probe.diffRatio > parsedCfg.diffThreshold
+  ) {
+    failedReasons.push(
+      `视觉基线差异 ${(probe.diffRatio * 100).toFixed(2)}% 超过阈值 ${(parsedCfg.diffThreshold * 100).toFixed(2)}%`
+    );
+  }
 
   const ok = failedReasons.length === 0;
+  const diffLabel =
+    typeof probe.diffRatio === 'number' ? `, 基线差异 ${(probe.diffRatio * 100).toFixed(2)}%` : '';
   const summary = ok
-    ? `视觉门禁通过 (${parsedCfg.viewportWidth}x${parsedCfg.viewportHeight}, 0 报错, 0 溢出)`
+    ? `视觉门禁通过 (${parsedCfg.viewportWidth}x${parsedCfg.viewportHeight}, 0 报错, 0 溢出${diffLabel})`
     : `视觉门禁未通过：${failedReasons.join('；')}`;
 
   const reviewerPrompt = ok
@@ -264,6 +298,10 @@ export async function runVisualVerifyGate(opts: RunVisualVerifyOptions): Promise
     ok,
     durationMs,
     screenshotPath: probe.screenshotPath,
+    baselineRunId: useBaseline ? opts.baselineRunId ?? null : null,
+    diffPath: probe.diffPath ?? null,
+    diffRatio: typeof probe.diffRatio === 'number' ? probe.diffRatio : null,
+    diffPixels: typeof probe.diffPixels === 'number' ? probe.diffPixels : null,
     consoleErrors: probe.consoleErrors,
     pageErrors: probe.pageErrors,
     missingSelectors: probe.missingSelectors,

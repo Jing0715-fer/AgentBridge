@@ -473,6 +473,10 @@ CREATE TABLE IF NOT EXISTS visual_verify_runs (
   ok INTEGER NOT NULL,
   duration_ms INTEGER NOT NULL,
   screenshot_path TEXT,
+  baseline_run_id TEXT,
+  diff_path TEXT,
+  diff_ratio REAL,
+  diff_pixels INTEGER,
   console_errors_json TEXT NOT NULL,
   page_errors_json TEXT NOT NULL,
   missing_selectors_json TEXT NOT NULL,
@@ -577,6 +581,20 @@ export class AgentBridgeStore {
     }
     if (!existing.has('visual_verify_json')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN visual_verify_json TEXT');
+    }
+    const vCols = this.db.prepare('PRAGMA table_info(visual_verify_runs)').all() as Array<{ name: string }>;
+    const vExisting = new Set(vCols.map((c) => c.name));
+    if (!vExisting.has('baseline_run_id')) {
+      this.db.exec('ALTER TABLE visual_verify_runs ADD COLUMN baseline_run_id TEXT');
+    }
+    if (!vExisting.has('diff_path')) {
+      this.db.exec('ALTER TABLE visual_verify_runs ADD COLUMN diff_path TEXT');
+    }
+    if (!vExisting.has('diff_ratio')) {
+      this.db.exec('ALTER TABLE visual_verify_runs ADD COLUMN diff_ratio REAL');
+    }
+    if (!vExisting.has('diff_pixels')) {
+      this.db.exec('ALTER TABLE visual_verify_runs ADD COLUMN diff_pixels INTEGER');
     }
   }
 
@@ -2561,6 +2579,10 @@ export class AgentBridgeStore {
       ok: Boolean(r.ok),
       durationMs: Number(r.duration_ms || 0),
       screenshotPath: r.screenshot_path ? String(r.screenshot_path) : null,
+      baselineRunId: r.baseline_run_id ? String(r.baseline_run_id) : null,
+      diffPath: r.diff_path ? String(r.diff_path) : null,
+      diffRatio: typeof r.diff_ratio === 'number' ? r.diff_ratio : null,
+      diffPixels: typeof r.diff_pixels === 'number' ? r.diff_pixels : null,
       consoleErrors: safeJsonParse<string[]>(r.console_errors_json as string, []),
       pageErrors: safeJsonParse<string[]>(r.page_errors_json as string, []),
       missingSelectors: safeJsonParse<string[]>(r.missing_selectors_json as string, []),
@@ -2576,9 +2598,10 @@ export class AgentBridgeStore {
       .prepare(
         `INSERT INTO visual_verify_runs(
           id, session_id, url, viewport_width, viewport_height, ok, duration_ms,
-          screenshot_path, console_errors_json, page_errors_json, missing_selectors_json,
+          screenshot_path, baseline_run_id, diff_path, diff_ratio, diff_pixels,
+          console_errors_json, page_errors_json, missing_selectors_json,
           horizontal_overflow_px, summary, reviewer_prompt, at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         run.id,
@@ -2589,6 +2612,10 @@ export class AgentBridgeStore {
         run.ok ? 1 : 0,
         run.durationMs,
         run.screenshotPath,
+        run.baselineRunId ?? null,
+        run.diffPath ?? null,
+        typeof run.diffRatio === 'number' ? run.diffRatio : null,
+        typeof run.diffPixels === 'number' ? run.diffPixels : null,
         JSON.stringify(run.consoleErrors || []),
         JSON.stringify(run.pageErrors || []),
         JSON.stringify(run.missingSelectors || []),
@@ -2605,6 +2632,30 @@ export class AgentBridgeStore {
       .prepare('SELECT * FROM visual_verify_runs WHERE session_id = ? ORDER BY at DESC LIMIT ?')
       .all(sessionId, Math.min(50, Math.max(1, limit))) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapVisualVerifyRow(r));
+  }
+
+  listAllVisualVerifyRuns(limit = 500): VisualVerifyRun[] {
+    const rows = this.db
+      .prepare('SELECT * FROM visual_verify_runs ORDER BY at DESC LIMIT ?')
+      .all(Math.min(1000, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapVisualVerifyRow(r));
+  }
+
+  findLatestPassVisualVerifyRun(
+    sessionId: string,
+    url: string,
+    viewportWidth: number,
+    viewportHeight: number
+  ): VisualVerifyRun | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM visual_verify_runs
+         WHERE session_id = ? AND url = ? AND viewport_width = ? AND viewport_height = ?
+           AND ok = 1 AND screenshot_path IS NOT NULL
+         ORDER BY at DESC LIMIT 1`
+      )
+      .get(sessionId, url, viewportWidth, viewportHeight) as Record<string, unknown> | undefined;
+    return row ? this.mapVisualVerifyRow(row) : null;
   }
 
   getVisualVerifyRun(id: string): VisualVerifyRun | null {

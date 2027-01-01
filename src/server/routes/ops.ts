@@ -28,6 +28,7 @@ import {
 import { safeWebhookPost, validateOutboundUrl } from '../security/ssrf.js';
 import type { StoredAgent } from '../storage/db.js';
 import { buildEnhancedCollaborationMetrics } from '../telemetry/metrics-budget.js';
+import { defaultPortLeaseAllocator } from '../orchestrator/port-lease.js';
 import { normalizeWorkspaceKey, nowIso, uid } from '../utils/ids.js';
 
 const CreateWatchdogSchema = z.object({
@@ -639,6 +640,85 @@ export function createOpsRoutes(ctx: AppContext): Hono {
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 403);
     }
+  });
+
+  // v3.3: Cross-repo sanitized Pitfall bundle export / import
+  app.get('/api/pitfalls/export', (c) => {
+    const workspaceDir = (c.req.query('workspaceDir') || '').trim() || undefined;
+    const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 100)));
+    const raw = ctx.store.listPitfallEntries(workspaceDir, limit);
+    const items = raw.map((p) => ({
+      errorSignature: p.errorSignature,
+      command: p.command,
+      symptom: p.symptom.replace(/[A-Za-z]:\\[^\s'"]+/g, '<PATH>').replace(/\/(?:Users|home)\/[^\s'"]+/g, '<PATH>'),
+      fixSummary: p.fixSummary.replace(/[A-Za-z]:\\[^\s'"]+/g, '<PATH>').replace(/\/(?:Users|home)\/[^\s'"]+/g, '<PATH>'),
+      files: p.files.map((f) => f.replace(/\\/g, '/').split('/').slice(-3).join('/')),
+      hitCount: p.hitCount,
+    }));
+    return c.json({
+      schemaVersion: 'agentbridge-pitfalls-v1',
+      exportedAt: nowIso(),
+      count: items.length,
+      items,
+    });
+  });
+
+  app.post('/api/pitfalls/import', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      targetWorkspaceDir?: string;
+      items?: Array<{
+        errorSignature?: string;
+        command?: string;
+        symptom?: string;
+        fixSummary?: string;
+        files?: string[];
+      }>;
+    } | null;
+    if (!body || !body.targetWorkspaceDir?.trim() || !Array.isArray(body.items)) {
+      return c.json({ error: '请提供 targetWorkspaceDir 与 items 数组' }, 400);
+    }
+    const targetDir = body.targetWorkspaceDir.trim();
+    let imported = 0;
+    for (const item of body.items.slice(0, 100)) {
+      const sig = String(item.errorSignature || '').trim();
+      const fix = String(item.fixSummary || '').trim();
+      if (!sig || !fix) continue;
+      ctx.store.upsertPitfallEntry({
+        workspaceDir: targetDir,
+        sessionId: null,
+        errorSignature: sig.slice(0, 200),
+        command: String(item.command || 'imported').slice(0, 200),
+        symptom: String(item.symptom || sig).slice(0, 600),
+        fixSummary: fix.slice(0, 800),
+        files: Array.isArray(item.files) ? item.files.map(String).slice(0, 12) : [],
+      });
+      imported++;
+    }
+    return c.json({ ok: true, imported, targetRepoKey: normalizeWorkspaceKey(targetDir) }, 201);
+  });
+
+  // v3.3: Session-level Port Lease Allocator (prevents concurrent Worktree dev-server port collisions)
+  app.get('/api/ops/port-leases', (c) => {
+    const sessionId = (c.req.query('sessionId') || '').trim() || undefined;
+    return c.json({ leases: defaultPortLeaseAllocator.list(sessionId) });
+  });
+
+  app.post('/api/sessions/:id/ports/lease', async (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { label?: string; preferredPort?: number };
+    try {
+      const lease = await defaultPortLeaseAllocator.acquire(sess.id, body.label || 'dev-server', body.preferredPort);
+      return c.json(lease, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 409);
+    }
+  });
+
+  app.delete('/api/sessions/:id/ports', (c) => {
+    const sessionId = c.req.param('id');
+    const released = defaultPortLeaseAllocator.releaseSession(sessionId);
+    return c.json({ ok: true, released });
   });
 
   return app;
