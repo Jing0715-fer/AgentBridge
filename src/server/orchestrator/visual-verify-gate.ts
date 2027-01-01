@@ -200,6 +200,8 @@ export async function runVisualVerifyGate(opts: RunVisualVerifyOptions): Promise
       screenshotFile,
       '--selectors-json',
       JSON.stringify(effectiveSelectors),
+      '--masks-json',
+      JSON.stringify(parsedCfg.maskSelectors || []),
       '--wait-ms',
       String(parsedCfg.waitAfterLoadMs),
       '--timeout-ms',

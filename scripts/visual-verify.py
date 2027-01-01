@@ -19,6 +19,7 @@ def main() -> int:
     parser.add_argument("--baseline", default="")
     parser.add_argument("--diff-out", default="")
     parser.add_argument("--selectors-json", default="[]")
+    parser.add_argument("--masks-json", default="[]")
     parser.add_argument("--wait-ms", type=int, default=300)
     parser.add_argument("--timeout-ms", type=int, default=20000)
     args = parser.parse_args()
@@ -35,6 +36,13 @@ def main() -> int:
             selectors = []
     except Exception:
         selectors = []
+
+    try:
+        mask_selectors = json.loads(args.masks_json or "[]")
+        if not isinstance(mask_selectors, list):
+            mask_selectors = []
+    except Exception:
+        mask_selectors = []
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +87,11 @@ def main() -> int:
             except Exception:
                 overflow_px = 0
 
-            page.screenshot(path=str(out_path), full_page=True)
+            mask_locators = [page.locator(str(m).strip()) for m in mask_selectors if str(m).strip()]
+            if mask_locators:
+                page.screenshot(path=str(out_path), full_page=True, mask=mask_locators)
+            else:
+                page.screenshot(path=str(out_path), full_page=True)
             browser.close()
     except Exception as exc:
         print(json.dumps({"error": f"Visual verify execution failed: {exc}"}))

@@ -431,32 +431,77 @@ export function InspectorPanel() {
                   </div>
                   {(bb?.visualVerifyRuns || []).length > 0 && (
                     <div className="space-y-2">
-                      {(bb?.visualVerifyRuns || []).slice(0, 3).map((vr) => (
-                        <div key={vr.id} className="rounded-lg bg-elevated p-2 text-xs space-y-1.5 border border-line">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className={vr.ok ? 'text-success font-medium' : 'text-danger font-medium'}>
-                              {vr.ok ? 'PASS' : 'FAIL'} · {vr.viewport.width}x{vr.viewport.height}
-                            </span>
-                            <span className="text-2xs font-mono text-fg-faint">{vr.durationMs}ms</span>
+                      {(bb?.visualVerifyRuns || []).slice(0, 3).map((vr) => {
+                        const isPinned = activeSession?.visualVerify?.pinnedBaselineRunId === vr.id;
+                        return (
+                          <div key={vr.id} className="rounded-lg bg-elevated p-2 text-xs space-y-1.5 border border-line">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={vr.ok ? 'text-success font-medium' : 'text-danger font-medium'}>
+                                {vr.ok ? 'PASS' : 'FAIL'} · {vr.viewport.width}x{vr.viewport.height}
+                                {typeof vr.diffRatio === 'number' ? ` · Δ${(vr.diffRatio * 100).toFixed(2)}%` : ''}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {vr.screenshotPath && activeSessionId && (
+                                  <button
+                                    type="button"
+                                    disabled={isPinned}
+                                    onClick={async () => {
+                                      try {
+                                        await apiFetch(`/api/sessions/${activeSessionId}/visual-verify/${vr.id}/baseline`, {
+                                          method: 'POST',
+                                        });
+                                        pushToast({ level: 'success', message: '已将该截屏设为黄金基线' });
+                                        await loadBlackboard();
+                                      } catch (err) {
+                                        pushToast({ level: 'error', message: err instanceof Error ? err.message : '设置基线失败' });
+                                      }
+                                    }}
+                                    className="btn btn-secondary btn-xs"
+                                  >
+                                    {isPinned ? '当前基线' : '设为基线'}
+                                  </button>
+                                )}
+                                <span className="text-2xs font-mono text-fg-faint">{vr.durationMs}ms</span>
+                              </div>
+                            </div>
+                            <div className="text-fg-2 leading-snug">{vr.summary}</div>
+                            {vr.screenshotPath && activeSessionId && (
+                              <div className={vr.diffPath ? 'grid grid-cols-2 gap-1.5' : ''}>
+                                <a
+                                  href={`/api/sessions/${activeSessionId}/visual-verify/${vr.id}/screenshot`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="block overflow-hidden rounded border border-line"
+                                  title="当前截屏"
+                                >
+                                  <img
+                                    src={`/api/sessions/${activeSessionId}/visual-verify/${vr.id}/screenshot`}
+                                    alt={vr.summary}
+                                    className="w-full max-h-28 object-cover object-top"
+                                    loading="lazy"
+                                  />
+                                </a>
+                                {vr.diffPath && (
+                                  <a
+                                    href={`/api/sessions/${activeSessionId}/visual-verify/${vr.id}/diff`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="block overflow-hidden rounded border border-danger/50"
+                                    title="黄金基线像素差异图"
+                                  >
+                                    <img
+                                      src={`/api/sessions/${activeSessionId}/visual-verify/${vr.id}/diff`}
+                                      alt="Visual diff"
+                                      className="w-full max-h-28 object-cover object-top"
+                                      loading="lazy"
+                                    />
+                                  </a>
+                                )}
+                              </div>
+                            )}
                           </div>
-                          <div className="text-fg-2 leading-snug">{vr.summary}</div>
-                          {vr.screenshotPath && activeSessionId && (
-                            <a
-                              href={`/api/sessions/${activeSessionId}/visual-verify/${vr.id}/screenshot`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="block overflow-hidden rounded border border-line"
-                            >
-                              <img
-                                src={`/api/sessions/${activeSessionId}/visual-verify/${vr.id}/screenshot`}
-                                alt={vr.summary}
-                                className="w-full max-h-28 object-cover object-top"
-                                loading="lazy"
-                              />
-                            </a>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </section>

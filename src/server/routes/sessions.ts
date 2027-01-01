@@ -16,14 +16,17 @@ import {
 } from '../../shared/schemas.js';
 import type { AppContext } from '../app-context.js';
 import { buildSessionBrief } from '../context/context-engine.js';
+import { buildPrDraftPayload, createDraftPrViaGh, formatPrFeedbackPrompt } from '../git/pr-bridge.js';
 import type { WorktreeMergeStrategy } from '../git/worktree-manager.js';
 import { buildAdrProposalContent, buildSessionDigest } from '../orchestrator/digest-adr.js';
 import { deriveQuickTitle } from '../orchestrator/orchestrator.js';
+import { startManagedPreviewServer, type ManagedPreviewHandle } from '../orchestrator/preview-server.js';
 import {
   buildVisualVerifyMultimodalFeedback,
   executeVerificationCommand,
   executeVisualVerification,
 } from '../orchestrator/verification-gate.js';
+import { validateVerificationCommand } from '../security/policy.js';
 import { evaluateSessionBudget } from '../telemetry/metrics-budget.js';
 import { nowIso, uid } from '../utils/ids.js';
 
@@ -528,6 +531,10 @@ export function createSessionRoutes(ctx: AppContext): Hono {
       viewportWidth?: number;
       viewportHeight?: number;
       assertSelectors?: string[];
+      maskSelectors?: string[];
+      previewCmd?: string;
+      previewReadyTimeoutMs?: number;
+      confirmed?: boolean;
       forbidConsoleErrors?: boolean;
       forbidHorizontalOverflow?: boolean;
       compareBaseline?: boolean;
@@ -537,17 +544,41 @@ export function createSessionRoutes(ctx: AppContext): Hono {
       pythonBin?: string;
       postToTimeline?: boolean;
     };
-    const effectiveUrl = (body.url || sess.visualVerify?.url || '').trim();
-    if (!effectiveUrl) return c.json({ error: '请提供要验收的本机页面地址' }, 400);
+    const rawUrl = (body.url || sess.visualVerify?.url || '').trim();
+    const previewCmd = (body.previewCmd ?? sess.visualVerify?.previewCmd ?? '').trim();
+    if (!rawUrl) return c.json({ error: '请提供要验收的本机页面地址' }, 400);
 
-    const effectiveWidth = body.viewportWidth ?? sess.visualVerify?.viewportWidth ?? 1440;
-    const effectiveHeight = body.viewportHeight ?? sess.visualVerify?.viewportHeight ?? 900;
-    const compareBaseline = body.compareBaseline ?? sess.visualVerify?.compareBaseline ?? true;
-    const baseline = compareBaseline
-      ? ctx.store.findLatestPassVisualVerifyRun(sess.id, effectiveUrl, effectiveWidth, effectiveHeight)
-      : null;
-
+    let previewHandle: ManagedPreviewHandle | null = null;
+    let effectiveUrl = rawUrl;
     try {
+      if (previewCmd) {
+        const check = validateVerificationCommand(ctx.store.getConfig(), previewCmd, {
+          allowConfirmedNonAllowlist: Boolean(body.confirmed),
+        });
+        if (!check.ok) return c.json({ error: check.error }, 403);
+        const cwd =
+          sess.worktree?.worktreePath || sess.workspaceDir || ctx.store.getConfig().writePolicy.defaultWorkspace;
+        previewHandle = await startManagedPreviewServer({
+          sessionId: sess.id,
+          cwd,
+          previewCmd,
+          urlTemplate: rawUrl,
+          readyTimeoutMs: body.previewReadyTimeoutMs ?? sess.visualVerify?.previewReadyTimeoutMs ?? 12_000,
+        });
+        effectiveUrl = previewHandle.url;
+      }
+
+      const effectiveWidth = body.viewportWidth ?? sess.visualVerify?.viewportWidth ?? 1440;
+      const effectiveHeight = body.viewportHeight ?? sess.visualVerify?.viewportHeight ?? 900;
+      const compareBaseline = body.compareBaseline ?? sess.visualVerify?.compareBaseline ?? true;
+      const pinnedId = sess.visualVerify?.pinnedBaselineRunId || null;
+      const pinned = pinnedId ? ctx.store.getVisualVerifyRun(pinnedId) : null;
+      const baseline = compareBaseline
+        ? pinned && pinned.sessionId === sess.id && pinned.screenshotPath
+          ? pinned
+          : ctx.store.findLatestPassVisualVerifyRun(sess.id, effectiveUrl, effectiveWidth, effectiveHeight)
+        : null;
+
       const vRun = await executeVisualVerification({
         sessionId: sess.id,
         dataDir: ctx.store.dataDir,
@@ -580,7 +611,84 @@ export function createSessionRoutes(ctx: AppContext): Hono {
       return c.json(vRun, 201);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    } finally {
+      if (previewHandle) {
+        await previewHandle.dispose();
+      }
     }
+  });
+
+  // v3.4: Pin a visual verify run as the session's golden baseline
+  app.post('/api/sessions/:id/visual-verify/:runId/baseline', (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const run = ctx.store.getVisualVerifyRun(c.req.param('runId'));
+    if (!run || run.sessionId !== sess.id || !run.screenshotPath) {
+      return c.json({ error: 'Visual verify run or screenshot not found' }, 404);
+    }
+    sess.visualVerify = VisualVerifyConfigSchema.parse({
+      ...(sess.visualVerify || {}),
+      enabled: true,
+      url: sess.visualVerify?.url || run.url,
+      viewportWidth: run.viewport.width,
+      viewportHeight: run.viewport.height,
+      pinnedBaselineRunId: run.id,
+    });
+    sess.updatedAt = nowIso();
+    ctx.store.upsertSession(sess);
+    ctx.sse.broadcast('session_updated', sess);
+    return c.json({ ok: true, pinnedBaselineRunId: run.id, session: sess });
+  });
+
+  // v3.4: PR-Native Draft PR preview/creation & PR feedback ingestion
+  app.post('/api/sessions/:id/pr/draft', async (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { baseBranch?: string; apply?: boolean };
+    const draft = buildPrDraftPayload({
+      session: sess,
+      verifications: ctx.store.listVerificationRuns(sess.id, 10),
+      visualRuns: ctx.store.listVisualVerifyRuns(sess.id, 10),
+      baseBranch: body.baseBranch,
+    });
+    if (!body.apply) {
+      return c.json({ ok: true, applied: false, draft });
+    }
+    const repoDir = sess.worktree?.baseRepoDir || sess.workspaceDir;
+    if (!repoDir) return c.json({ error: '当前会话未绑定 Git 仓库路径' }, 400);
+    const res = await createDraftPrViaGh({ repoDir, payload: draft });
+    return c.json({ ok: res.ok, applied: true, prUrl: res.prUrl, output: res.output, draft }, res.ok ? 201 : 400);
+  });
+
+  app.post('/api/sessions/:id/pr/ingest-feedback', async (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const body = (await c.req.json().catch(() => null)) as {
+      prNumber?: number | string;
+      source?: 'review_comment' | 'ci_failure' | 'pr_review';
+      author?: string;
+      checkName?: string;
+      comments?: Array<{ path?: string; line?: number; body: string }>;
+    } | null;
+    if (!body || !Array.isArray(body.comments) || body.comments.length === 0) {
+      return c.json({ error: '请提供至少一条 PR 评审或 CI 失败反馈 (comments)' }, 400);
+    }
+    const prompt = formatPrFeedbackPrompt({
+      prNumber: body.prNumber,
+      source: body.source,
+      author: body.author,
+      checkName: body.checkName,
+      comments: body.comments,
+    });
+    const msg = ctx.orchestrator.createAndRouteMessage({
+      channelId: sess.channelId,
+      sessionId: sess.id,
+      senderId: 'you',
+      content: prompt,
+      sourceTransport: 'system-banner',
+      bypassRateLimit: true,
+    });
+    return c.json({ ok: true, messageId: msg.id, prompt }, 201);
   });
 
   app.get('/api/sessions/:id/visual-verify/:runId/screenshot', (c) => {

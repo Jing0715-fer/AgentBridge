@@ -104,12 +104,58 @@ export function MonitorView() {
               ))}
             </div>
 
-            {/* v3.3 Comparative A/B & ROI Benchmarks */}
+            {/* v3.3/v3.4 Comparative A/B & ROI Benchmarks + Pitfall Pack Export/Import */}
             {metrics.comparisons && (
               <div className="card overflow-hidden">
-                <div className="px-4 py-3 border-b border-line flex items-center justify-between">
-                  <span className="text-ui font-semibold text-fg">v3.3 收益对照基准 (A/B & ROI)</span>
-                  <span className="section-label">Before / After</span>
+                <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-ui font-semibold text-fg">v3.4 收益对照基准 (A/B & ROI)</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const data = await apiFetch<Record<string, unknown>>('/api/pitfalls/export');
+                          const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `agentbridge-pitfalls-${new Date().toISOString().slice(0, 10)}.json`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        } catch {
+                          // ignore download error
+                        }
+                      }}
+                      className="btn btn-secondary btn-xs"
+                    >
+                      导出脱敏 Pitfall 包
+                    </button>
+                    <label className="btn btn-secondary btn-xs cursor-pointer">
+                      导入 Pitfall 包
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          try {
+                            const parsed = JSON.parse(await file.text()) as { items?: unknown[] };
+                            const targetWs = summary?.config?.writePolicy?.defaultWorkspace || '.';
+                            await apiFetch('/api/pitfalls/import', {
+                              method: 'POST',
+                              body: JSON.stringify({ targetWorkspaceDir: targetWs, items: parsed.items || [] }),
+                            });
+                            await load();
+                          } catch {
+                            // ignore invalid JSON
+                          }
+                        }}
+                      />
+                    </label>
+                    <span className="section-label">Before / After</span>
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-line text-xs">
                   <div className="p-4 space-y-1">

@@ -171,6 +171,56 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
     });
   });
 
+  // v3.4: Batch-merge eligible LOW-risk, green-verified, conflict-free deliveries
+  app.post('/api/control-plane/delivery-queue/batch-merge', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      confirmed?: boolean;
+      sessionIds?: string[];
+      cleanup?: boolean;
+    };
+    if (!body.confirmed) {
+      return c.json({ error: '批量合并必须显式确认 (confirmed: true)' }, 400);
+    }
+    const queue = await ctx.controlPlane.listDeliveryQueue();
+    const allowSet =
+      Array.isArray(body.sessionIds) && body.sessionIds.length > 0 ? new Set(body.sessionIds.map(String)) : null;
+
+    const merged: Array<{ sessionId: string; branchName: string; commitHash: string }> = [];
+    const skipped: Array<{ sessionId: string; reason: string }> = [];
+
+    for (const item of queue) {
+      if (allowSet && !allowSet.has(item.sessionId)) continue;
+      if (item.riskTier !== 'low') {
+        skipped.push({ sessionId: item.sessionId, reason: `风险等级为 ${item.riskTier.toUpperCase()}，需人工单独审批` });
+        continue;
+      }
+      if (!item.latestVerification?.ok) {
+        skipped.push({ sessionId: item.sessionId, reason: '最新命令验证未通过或尚未运行' });
+        continue;
+      }
+      if (item.diff?.hasConflicts) {
+        skipped.push({ sessionId: item.sessionId, reason: '存在合并冲突' });
+        continue;
+      }
+      try {
+        const res = await ctx.worktrees.merge(item.sessionId, {
+          strategy: 'squash',
+          cleanup: body.cleanup !== false,
+          confirmed: true,
+        });
+        merged.push({
+          sessionId: item.sessionId,
+          branchName: item.worktree.branchName,
+          commitHash: res.commitHash,
+        });
+      } catch (err) {
+        skipped.push({ sessionId: item.sessionId, reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+
+    return c.json({ ok: true, merged, skipped });
+  });
+
   // Control Plane Token Rotation (immediately invalidates prior abcp_ token)
   app.post('/api/control-plane/token/rotate', (c) => {
     const rotated = ctx.auth.rotateControlPlaneToken();

@@ -161,6 +161,40 @@ export function MobileConsoleView() {
     });
   };
 
+  const eligibleLowRisk = useMemo(
+    () => queue.filter((item) => item.riskTier === 'low' && item.latestVerification?.ok && !item.diff?.hasConflicts),
+    [queue]
+  );
+
+  const doBatchMergeLowRisk = () => {
+    if (eligibleLowRisk.length === 0) return;
+    askConfirm({
+      title: `批量合并 ${eligibleLowRisk.length} 个低风险绿灯分支`,
+      description: [
+        '仅合并风险等级为 LOW、验证 PASS 且无冲突的分支：',
+        ...eligibleLowRisk.map((i) => `• ${i.worktree.branchName}`),
+      ].join('\n'),
+      confirmLabel: '确认批量合并',
+      onConfirm: async () => {
+        const res = await apiFetch<{ merged: Array<{ branchName: string }>; skipped: Array<{ reason: string }> }>(
+          '/api/control-plane/delivery-queue/batch-merge',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              confirmed: true,
+              sessionIds: eligibleLowRisk.map((i) => i.sessionId),
+            }),
+          }
+        );
+        pushToast({
+          level: 'success',
+          message: `已批量合并 ${res.merged.length} 个低风险分支${res.skipped.length ? `（跳过 ${res.skipped.length} 个）` : ''}`,
+        });
+        await loadDeliveryQueue();
+      },
+    });
+  };
+
   const doDiscardWorktree = (item: MobileDeliveryQueueEntry) => {
     askConfirm({
       title: '一键丢弃 Worktree',
@@ -335,17 +369,29 @@ export function MobileConsoleView() {
 
         {tab === 'deliveries' && (
           <div className="space-y-3.5">
-            <div className="flex items-center justify-between px-0.5">
+            <div className="flex items-center justify-between gap-2 px-0.5">
               <span className="section-label">隔离 Worktree 交付审批队列</span>
-              <button
-                type="button"
-                data-testid="mobile-deliveries-refresh"
-                onClick={() => void loadDeliveryQueue()}
-                disabled={loadingQueue}
-                className="btn btn-secondary btn-sm"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingQueue ? 'animate-spin' : ''}`} /> 刷新
-              </button>
+              <div className="flex items-center gap-1.5">
+                {eligibleLowRisk.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="mobile-delivery-batch-low"
+                    onClick={doBatchMergeLowRisk}
+                    className="btn btn-primary btn-sm"
+                  >
+                    <GitMerge className="w-3.5 h-3.5" /> 批量合并低风险 ({eligibleLowRisk.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="mobile-deliveries-refresh"
+                  onClick={() => void loadDeliveryQueue()}
+                  disabled={loadingQueue}
+                  className="btn btn-secondary btn-sm"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingQueue ? 'animate-spin' : ''}`} /> 刷新
+                </button>
+              </div>
             </div>
 
             {queue.length === 0 ? (
