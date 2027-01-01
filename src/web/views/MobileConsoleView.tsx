@@ -71,6 +71,7 @@ export function MobileConsoleView() {
   const [tab, setTab] = useState<'writes' | 'deliveries' | 'digests'>('writes');
   const [queue, setQueue] = useState<MobileDeliveryQueueEntry[]>([]);
   const [loadingQueue, setLoadingQueue] = useState(false);
+  const [govSummary, setGovSummary] = useState<{ usd: number; backups: number; failedHooks: number } | null>(null);
 
   const pendingWrites = useMemo(() => writes.filter((w) => w.status === 'pending' || w.status === 'failed'), [writes]);
   const recentApplied = useMemo(
@@ -81,8 +82,21 @@ export function MobileConsoleView() {
   const loadDeliveryQueue = useCallback(async () => {
     setLoadingQueue(true);
     try {
-      const res = await apiFetch<{ queue: MobileDeliveryQueueEntry[] }>('/api/control-plane/delivery-queue');
+      const [res, ca, dbh, deliv] = await Promise.all([
+        apiFetch<{ queue: MobileDeliveryQueueEntry[] }>('/api/control-plane/delivery-queue'),
+        apiFetch<{ totalEstimatedUsd?: number }>('/api/benchmarks/cost-attribution').catch(() => null),
+        apiFetch<{ backupCount?: number }>('/api/ops/db/health').catch(() => null),
+        apiFetch<{ deliveries?: Array<{ ok: boolean; dryRun: boolean }> }>(
+          '/api/control-plane/outbound-webhooks/deliveries?limit=20'
+        ).catch(() => null),
+      ]);
       setQueue(res.queue || []);
+      const failedHooks = (deliv?.deliveries || []).filter((d) => !d.ok && !d.dryRun).length;
+      setGovSummary({
+        usd: Number(ca?.totalEstimatedUsd || 0),
+        backups: Number(dbh?.backupCount || 0),
+        failedHooks,
+      });
     } catch {
       // ignore transient network errors
     } finally {
@@ -254,6 +268,21 @@ export function MobileConsoleView() {
           </button>
         </div>
       </header>
+
+      {govSummary && (
+        <div
+          data-testid="mobile-governance-strip"
+          className="px-3 py-2 border-b border-line bg-surface/40 text-2xs text-fg-muted"
+        >
+          <div className="max-w-2xl mx-auto flex items-center justify-between gap-2 font-mono tabular-nums">
+            <span className="truncate">FinOps ${govSummary.usd.toFixed(4)}</span>
+            <span className="truncate">快照 {govSummary.backups}</span>
+            <span className={`truncate ${govSummary.failedHooks > 0 ? 'text-danger' : 'text-fg-muted'}`}>
+              Hook 异常 {govSummary.failedHooks}
+            </span>
+          </div>
+        </div>
+      )}
 
       <div className="p-3 border-b border-line bg-surface/60">
         <div

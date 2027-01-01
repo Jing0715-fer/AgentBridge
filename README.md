@@ -50,9 +50,9 @@ npm test
 - 外部远程隧道（`gemini-pc-agent`）：`node mcp-server.mjs --agent gemini --profile collab_only`（禁用远程写盘与本地 Runner 执行）
 - 只读观察者：`node mcp-server.mjs --agent observer --profile read_only`
 
-## v3.9 治理与运维能力
+## v4.0 治理、韧性与运维能力
 
-- **Policy-as-Code（`.agentbridge.json`）**：在仓库根目录声明 `blastRadius`（`maxFilesChanged`、`allowedGlobs`、`lockSensitiveFiles`、`blockTestTampering`）与 `budgetPolicy`，创建会话与批量合并时自动生效。
-- **SQLite WAL 压缩与热备份快照**：提供 `POST /api/ops/db/vacuum`、`POST /api/ops/backup`（自动 WAL Checkpoint + SHA-256 校验 + 保留期裁剪）与 `GET /api/ops/backups`。
-- **FinOps 成本归因与 CSV 导出**：Monitor 看板支持按 Workspace / Session / Provider 统计 USD 成本并一键下载 `GET /api/benchmarks/cost-attribution.csv`。
-- **统一 DevOps CLI（`bridge-cli.mjs`）**：兼容 `--agent` SSE 桥接模式，并新增 `pareto`、`cost [--csv]`、`checkpoint <sessionId>`、`attest <sessionId> [--verify]`、`backup [--vacuum]` 子命令。详见 [`docs/v3.9-Governance-Guide.md`](docs/v3.9-Governance-Guide.md)。
+- **SQLite 备份完整性自检与健康监控**：提供 `GET /api/ops/db/health` 与 `POST /api/ops/backups/:filename/verify`（SHA-256 校验和 + 只读 `PRAGMA integrity_check`），配合 `POST /api/ops/db/vacuum` 与热备快照实现可验证的数据韧性。
+- **出站 Webhook 投递审计与死信重放**：持久化每次投递回执并提供 `GET /api/control-plane/outbound-webhooks/deliveries` 与 `POST .../deliveries/:id/replay` 一键重放。
+- **FinOps 多日趋势与异常漂移检测**：新增 `GET /api/benchmarks/cost-trends?days=14&threshold=2.0`，在 `FinOpsPanel` 可视化 14 日成本趋势柱图并保留一键 CSV 导出；`/mobile` 顶部同步呈现轻量化治理摘要条。
+- **一站式治理体检（`bridge-cli.mjs doctor`）**：单条命令校验 `.agentbridge.json` Policy-as-Code、SQLite WAL/热备完整性、Webhook 健康度与 Pareto 路由就绪度。详见 [`docs/v4.0-Governance-Guide.md`](docs/v4.0-Governance-Guide.md)。

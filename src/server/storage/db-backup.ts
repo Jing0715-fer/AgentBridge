@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { AgentBridgeStore } from './db.js';
 
 export interface HotBackupMetadata {
@@ -27,6 +28,28 @@ export interface CreateHotBackupResult {
   totalBackups: number;
 }
 
+export interface VerifyHotBackupResult {
+  ok: boolean;
+  filename: string;
+  sha256: string;
+  expectedSha256: string | null;
+  sha256Valid: boolean;
+  integrityOk: boolean;
+  integrityMessage: string;
+  tableCount: number;
+  sizeBytes: number;
+}
+
+export interface DatabaseHealthSummary {
+  dbSizeBytes: number;
+  walSizeBytes: number;
+  walRatio: number;
+  backupCount: number;
+  latestBackup: HotBackupMetadata | null;
+}
+
+const SAFE_BACKUP_FILENAME = /^[a-zA-Z0-9._-]+\.db$/;
+
 function fileSizeOrZero(filePath: string): number {
   try {
     return fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
@@ -51,6 +74,20 @@ function sanitizeLabel(label?: string): string {
 
 export function getBackupsDir(store: AgentBridgeStore): string {
   return path.join(store.dataDir, 'backups');
+}
+
+export function getDatabaseHealth(store: AgentBridgeStore): DatabaseHealthSummary {
+  const dbSizeBytes = fileSizeOrZero(store.dbPath);
+  const walSizeBytes = fileSizeOrZero(`${store.dbPath}-wal`);
+  const walRatio = dbSizeBytes > 0 ? Number((walSizeBytes / dbSizeBytes).toFixed(2)) : 0;
+  const backups = listHotBackups(store);
+  return {
+    dbSizeBytes,
+    walSizeBytes,
+    walRatio,
+    backupCount: backups.length,
+    latestBackup: backups[0] ?? null,
+  };
 }
 
 export function runWalCheckpointAndVacuum(store: AgentBridgeStore): WalVacuumResult {
@@ -166,5 +203,67 @@ export function createHotBackup(
     backup,
     prunedCount,
     totalBackups: Math.min(all.length, maxRetention),
+  };
+}
+
+/**
+ * v4.0: Verifies a hot backup's SHA-256 sidecar checksum and runs read-only SQLite PRAGMA integrity_check.
+ */
+export function verifyHotBackup(store: AgentBridgeStore, filename: string): VerifyHotBackupResult {
+  if (!SAFE_BACKUP_FILENAME.test(filename)) {
+    throw new Error('非法的备份文件名');
+  }
+  const dir = getBackupsDir(store);
+  const fullPath = path.join(dir, filename);
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+    throw new Error(`备份文件不存在: ${filename}`);
+  }
+
+  const sizeBytes = fs.statSync(fullPath).size;
+  const actualSha = sha256File(fullPath);
+  const shaPath = `${fullPath}.sha256`;
+  const expectedSha256 = fs.existsSync(shaPath)
+    ? fs.readFileSync(shaPath, 'utf8').trim().split(/\s+/)[0] || null
+    : null;
+
+  let sha256Valid = expectedSha256 === null;
+  if (expectedSha256) {
+    const a = Buffer.from(actualSha, 'utf8');
+    const b = Buffer.from(expectedSha256, 'utf8');
+    sha256Valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  let integrityOk = false;
+  let integrityMessage = '';
+  let tableCount = 0;
+  let roDb: DatabaseSync | null = null;
+  try {
+    roDb = new DatabaseSync(fullPath, { readOnly: true });
+    const checkRow = roDb.prepare('PRAGMA integrity_check').get() as { integrity_check?: string } | undefined;
+    integrityMessage = String(checkRow?.integrity_check || 'unknown');
+    integrityOk = integrityMessage.toLowerCase() === 'ok';
+    const tblRow = roDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table'").get() as
+      | { c?: number }
+      | undefined;
+    tableCount = Number(tblRow?.c || 0);
+  } catch (err) {
+    integrityOk = false;
+    integrityMessage = err instanceof Error ? err.message : String(err);
+  } finally {
+    try {
+      roDb?.close();
+    } catch {}
+  }
+
+  return {
+    ok: sha256Valid && integrityOk,
+    filename,
+    sha256: actualSha,
+    expectedSha256,
+    sha256Valid,
+    integrityOk,
+    integrityMessage,
+    tableCount,
+    sizeBytes,
   };
 }

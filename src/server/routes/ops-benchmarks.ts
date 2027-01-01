@@ -1,8 +1,16 @@
 import type { Hono } from 'hono';
 import type { AppContext } from '../app-context.js';
-import { createHotBackup, listHotBackups, runWalCheckpointAndVacuum } from '../storage/db-backup.js';
+import { runGovernanceDoctor } from '../control-plane/doctor.js';
+import {
+  createHotBackup,
+  getDatabaseHealth,
+  listHotBackups,
+  runWalCheckpointAndVacuum,
+  verifyHotBackup,
+} from '../storage/db-backup.js';
 import {
   buildCostAttribution,
+  buildCostTrends,
   buildProviderParetoBenchmarks,
   recommendParetoProvider,
 } from '../telemetry/metrics-budget.js';
@@ -36,6 +44,13 @@ export function registerOpsBenchmarkRoutes(app: Hono, ctx: AppContext): void {
     return c.json(buildCostAttribution(ctx.store));
   });
 
+  // v4.0: FinOps Multi-Day Cost Trends & Anomaly Detection
+  app.get('/api/benchmarks/cost-trends', (c) => {
+    const days = Number(c.req.query('days') || 14);
+    const threshold = Number(c.req.query('threshold') || 2.0);
+    return c.json(buildCostTrends(ctx.store, { days, dailyUsdThreshold: threshold }));
+  });
+
   // v3.9: FinOps Cost Attribution CSV Export
   app.get('/api/benchmarks/cost-attribution.csv', (c) => {
     const report = buildCostAttribution(ctx.store);
@@ -58,6 +73,11 @@ export function registerOpsBenchmarkRoutes(app: Hono, ctx: AppContext): void {
     c.header('Content-Type', 'text/csv; charset=utf-8');
     c.header('Content-Disposition', 'attachment; filename="agentbridge-cost-attribution.csv"');
     return c.body(`${lines.join('\n')}\n`);
+  });
+
+  // v4.0: SQLite WAL & Backup Health Summary
+  app.get('/api/ops/db/health', (c) => {
+    return c.json(getDatabaseHealth(ctx.store));
   });
 
   // v3.9: SQLite WAL Checkpoint & VACUUM
@@ -96,5 +116,22 @@ export function registerOpsBenchmarkRoutes(app: Hono, ctx: AppContext): void {
 
   app.get('/api/ops/backups', (c) => {
     return c.json({ backups: listHotBackups(ctx.store) });
+  });
+
+  // v4.0: Verify SQLite Hot Backup Integrity (SHA-256 + PRAGMA integrity_check)
+  app.post('/api/ops/backups/:filename/verify', (c) => {
+    try {
+      const result = verifyHotBackup(ctx.store, c.req.param('filename'));
+      return c.json(result, result.ok ? 200 : 422);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  // v4.0: Governance Doctor (Policy-as-Code + SQLite WAL/Backup + Webhooks + Pareto)
+  app.get('/api/ops/doctor', (c) => {
+    const repoDir = c.req.query('repoDir') || undefined;
+    const report = runGovernanceDoctor(ctx.store, { repoDir });
+    return c.json(report, report.ok ? 200 : 422);
   });
 }

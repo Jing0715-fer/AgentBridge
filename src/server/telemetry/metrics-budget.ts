@@ -531,3 +531,115 @@ export function buildCostAttribution(store: AgentBridgeStore) {
     byProvider: Array.from(byProviderMap.values()).sort((a, b) => b.estimatedUsd - a.estimatedUsd),
   };
 }
+
+export interface DailyCostTrendPoint {
+  date: string;
+  turns: number;
+  tokens: number;
+  estimatedUsd: number;
+  avgLatencyMs: number;
+  firstPassVerifyRate: number | null;
+  anomaly: boolean;
+}
+
+export interface CostTrendsReport {
+  generatedAt: string;
+  days: number;
+  thresholdUsd: number;
+  series: DailyCostTrendPoint[];
+  summary: {
+    totalTurns: number;
+    totalTokens: number;
+    totalEstimatedUsd: number;
+    avgDailyUsd: number;
+    maxDailyUsd: number;
+    anomalyDays: number;
+  };
+}
+
+/**
+ * v4.0 FinOps Multi-Day Cost & Latency Trend Aggregation with Anomaly Flagging.
+ */
+export function buildCostTrends(
+  store: AgentBridgeStore,
+  opts: { days?: number; dailyUsdThreshold?: number } = {}
+): CostTrendsReport {
+  const days = Math.min(Math.max(Math.round(opts.days ?? 14) || 14, 1), 90);
+  const thresholdUsd = Math.max(0.0001, Number(opts.dailyUsdThreshold ?? 2.0) || 2.0);
+  const now = new Date();
+  const buckets = new Map<
+    string,
+    {
+      date: string;
+      turns: number;
+      tokens: number;
+      estimatedUsd: number;
+      latencySum: number;
+      verifyTotal: number;
+      verifyPass: number;
+    }
+  >();
+
+  for (let i = days - 1; i >= 0; i -= 1) {
+    const d = new Date(now.getTime() - i * 86_400_000);
+    const key = d.toISOString().slice(0, 10);
+    buckets.set(key, {
+      date: key,
+      turns: 0,
+      tokens: 0,
+      estimatedUsd: 0,
+      latencySum: 0,
+      verifyTotal: 0,
+      verifyPass: 0,
+    });
+  }
+
+  const turns = store.listTurnTelemetry({ limit: 5000 });
+  for (const t of turns) {
+    const key = String(t.createdAt || '').slice(0, 10);
+    const bucket = buckets.get(key);
+    if (!bucket) continue;
+    bucket.turns += 1;
+    bucket.tokens += t.estInputTokens + t.estOutputTokens;
+    bucket.estimatedUsd += estimateUsdCost(t.providerId, t.estInputTokens, t.estOutputTokens);
+    bucket.latencySum += t.durationMs || 0;
+    if (t.verifyPassed !== null) {
+      bucket.verifyTotal += 1;
+      if (t.verifyPassed) bucket.verifyPass += 1;
+    }
+  }
+
+  const series: DailyCostTrendPoint[] = Array.from(buckets.values()).map((b) => {
+    const usd = Number(b.estimatedUsd.toFixed(4));
+    return {
+      date: b.date,
+      turns: b.turns,
+      tokens: b.tokens,
+      estimatedUsd: usd,
+      avgLatencyMs: b.turns > 0 ? Math.round(b.latencySum / b.turns) : 0,
+      firstPassVerifyRate: b.verifyTotal > 0 ? Math.round((b.verifyPass / b.verifyTotal) * 100) : null,
+      anomaly: usd > thresholdUsd,
+    };
+  });
+
+  const totalTurns = series.reduce((a, b) => a + b.turns, 0);
+  const totalTokens = series.reduce((a, b) => a + b.tokens, 0);
+  const totalEstimatedUsd = Number(series.reduce((a, b) => a + b.estimatedUsd, 0).toFixed(4));
+  const maxDailyUsd = series.reduce((m, b) => Math.max(m, b.estimatedUsd), 0);
+  const anomalyDays = series.filter((b) => b.anomaly).length;
+
+  return {
+    generatedAt: now.toISOString(),
+    days,
+    thresholdUsd,
+    series,
+    summary: {
+      totalTurns,
+      totalTokens,
+      totalEstimatedUsd,
+      avgDailyUsd: Number((totalEstimatedUsd / days).toFixed(4)),
+      maxDailyUsd: Number(maxDailyUsd.toFixed(4)),
+      anomalyDays,
+    },
+  };
+}

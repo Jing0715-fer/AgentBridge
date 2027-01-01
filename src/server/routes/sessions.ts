@@ -18,11 +18,11 @@ import type { AppContext } from '../app-context.js';
 import { buildSessionBrief } from '../context/context-engine.js';
 import { resolveRepoBudgetPolicy } from '../control-plane/workspace-profile.js';
 import { buildPrDraftPayload, createDraftPrViaGh, formatPrFeedbackPrompt } from '../git/pr-bridge.js';
-import type { WorktreeMergeStrategy } from '../git/worktree-manager.js';
 import { buildAdrProposalContent, buildSessionDigest } from '../orchestrator/digest-adr.js';
 import { deriveQuickTitle } from '../orchestrator/orchestrator.js';
 import { startManagedPreviewServer, type ManagedPreviewHandle } from '../orchestrator/preview-server.js';
 import { registerSessionAuditRoutes } from './sessions-audit.js';
+import { registerSessionWorktreeRoutes } from './sessions-worktree.js';
 import {
   buildVisualVerifyMultimodalFeedback,
   executeVerificationCommand,
@@ -308,64 +308,8 @@ export function createSessionRoutes(ctx: AppContext): Hono {
     return c.json(evaluateSessionBudget(ctx.store, sess));
   });
 
-  // ==================== M1: SESSION GIT WORKTREE SANDBOX ====================
-
-  app.post('/api/sessions/:id/worktree/provision', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { baseRepoDir?: string; baseRef?: string };
-    try {
-      const res = await ctx.worktrees.provision(c.req.param('id'), {
-        baseRepoDir: body.baseRepoDir,
-        baseRef: body.baseRef,
-      });
-      return c.json(res, 201);
-    } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
-    }
-  });
-
-  app.get('/api/sessions/:id/worktree/diff', async (c) => {
-    try {
-      const diff = await ctx.worktrees.getDiff(c.req.param('id'));
-      return c.json(diff);
-    } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
-    }
-  });
-
-  app.post('/api/sessions/:id/worktree/merge', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      strategy?: WorktreeMergeStrategy;
-      commitMessage?: string;
-      cleanup?: boolean;
-      confirmed?: boolean;
-      autoCommitDirty?: boolean;
-    };
-    const strategy: WorktreeMergeStrategy =
-      body.strategy === 'cherry_pick' || body.strategy === 'ff_only' ? body.strategy : 'squash';
-    try {
-      const res = await ctx.worktrees.merge(c.req.param('id'), {
-        strategy,
-        commitMessage: body.commitMessage,
-        cleanup: body.cleanup,
-        confirmed: Boolean(body.confirmed),
-        autoCommitDirty: body.autoCommitDirty,
-      });
-      return c.json(res);
-    } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
-    }
-  });
-
-  app.delete('/api/sessions/:id/worktree', async (c) => {
-    const deleteBranch = c.req.query('deleteBranch') === 'true' || c.req.query('deleteBranch') === '1';
-    const status = c.req.query('status') === 'abandoned' ? 'abandoned' : 'removed';
-    try {
-      const res = await ctx.worktrees.remove(c.req.param('id'), { deleteBranch, status });
-      return c.json(res);
-    } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
-    }
-  });
+  // ==================== M1: SESSION GIT WORKTREE SANDBOX (modularized in sessions-worktree.ts) ====================
+  registerSessionWorktreeRoutes(app, ctx);
 
   // ==================== M2: GREEN-LIGHT DELIVERY (VERIFY -> COMMIT / PR DRAFT) ====================
 

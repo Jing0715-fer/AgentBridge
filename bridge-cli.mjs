@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SUBCOMMANDS = new Set(['pareto', 'cost', 'checkpoint', 'attest', 'backup', 'help', '--help', '-h']);
+const SUBCOMMANDS = new Set(['pareto', 'cost', 'checkpoint', 'attest', 'backup', 'doctor', 'help', '--help', '-h']);
 
 function resolveDefaultToken() {
   if (process.env.AGENT_BRIDGE_TOKEN) return process.env.AGENT_BRIDGE_TOKEN;
@@ -49,6 +49,7 @@ function parseArgs(argv) {
     md: false,
     vacuum: false,
     label: '',
+    repo: '',
   };
 
   for (let i = startIdx; i < argv.length; i += 1) {
@@ -61,6 +62,7 @@ function parseArgs(argv) {
     else if (k === '--timeout' && next) { args.timeoutMs = Math.max(5000, Number(next) || 300_000); i += 1; }
     else if (k === '--token' && next) { args.token = next; i += 1; }
     else if (k === '--label' && next) { args.label = next; i += 1; }
+    else if (k === '--repo' && next) { args.repo = next; i += 1; }
     else if (k === '--csv') { args.csv = true; }
     else if (k === '--verify') { args.verify = true; }
     else if (k === '--md') { args.md = true; }
@@ -84,7 +86,7 @@ function authHeaders(extra = {}) {
 }
 
 function printHelp() {
-  console.log(`AgentBridge v3.9 CLI
+  console.log(`AgentBridge v4.0 CLI
 
 Bridge Mode:
   node bridge-cli.mjs --agent <handle> [--cmd "<bin> [args]"] [--host 127.0.0.1] [--port 3880]
@@ -94,7 +96,8 @@ DevOps Subcommands:
   node bridge-cli.mjs cost [--csv]                            Query FinOps cost attribution (JSON or CSV)
   node bridge-cli.mjs checkpoint <sessionId> [--label "..."]  Save a deterministic session checkpoint
   node bridge-cli.mjs attest <sessionId> [--verify] [--md]    Fetch/verify SHA-256 Delivery Attestation
-  node bridge-cli.mjs backup [--label "..."] [--vacuum]       Run WAL checkpoint + hot SQLite backup`);
+  node bridge-cli.mjs backup [--label "..."] [--vacuum]       Run WAL checkpoint + hot SQLite backup
+  node bridge-cli.mjs doctor [--repo <path>]                  Run Policy-as-Code, SQLite & Webhook governance doctor`);
 }
 
 function verifyAttestationDigest(manifest) {
@@ -191,6 +194,16 @@ async function runSubcommand() {
     if (!bkpResp.ok) throw new Error(`Backup HTTP ${bkpResp.status}: ${await bkpResp.text()}`);
     out.backup = await bkpResp.json();
     console.log(JSON.stringify(parsed.vacuum ? out : out.backup, null, 2));
+    return;
+  }
+
+  if (subcommand === 'doctor') {
+    const qs = parsed.repo ? `?repoDir=${encodeURIComponent(parsed.repo)}` : '';
+    const resp = await fetch(`${hubBase}/api/ops/doctor${qs}`, { headers: authHeaders() });
+    const data = await resp.json().catch(() => null);
+    if (!data) throw new Error(`Doctor HTTP ${resp.status}`);
+    console.log(JSON.stringify(data, null, 2));
+    if (!data.ok) process.exit(1);
     return;
   }
 }

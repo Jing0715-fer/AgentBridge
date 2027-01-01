@@ -12,7 +12,9 @@ import {
   addOutboundWebhook,
   deleteOutboundWebhook,
   dispatchOutboundEvent,
+  listOutboundDeliveries,
   listOutboundWebhooks,
+  replayOutboundDelivery,
   type OutboundEventType,
 } from '../control-plane/outbound-webhook.js';
 import { resolveRepoBlastRadiusPolicy } from '../control-plane/workspace-profile.js';
@@ -389,6 +391,24 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
       { dryRun: body.dryRun !== false }
     );
     return c.json({ ok: true, event, receipts });
+  });
+
+  // v4.0: Outbound Webhook Delivery Audit Log & Dead-Letter Replay
+  app.get('/api/control-plane/outbound-webhooks/deliveries', (c) => {
+    const limit = Number(c.req.query('limit') || 50);
+    return c.json({ deliveries: listOutboundDeliveries(ctx.store, limit) });
+  });
+
+  app.post('/api/control-plane/outbound-webhooks/deliveries/:id/replay', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { dryRun?: boolean };
+    try {
+      const record = await replayOutboundDelivery(ctx.store, c.req.param('id'), {
+        dryRun: Boolean(body.dryRun),
+      });
+      return c.json({ ok: record.ok, delivery: record }, record.ok ? 200 : 502);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
+    }
   });
 
   // Control Plane Token Rotation (immediately invalidates prior abcp_ token)

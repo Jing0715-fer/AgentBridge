@@ -2,73 +2,52 @@ import { useEffect, useState } from 'react';
 import { Activity, RefreshCw } from 'lucide-react';
 import { DEBATE_PRESETS } from '@shared/constants';
 import { apiFetch } from '@web/api/client';
+import { FinOpsPanel } from '@web/components/FinOpsPanel';
+import {
+  OpsGovernancePanel,
+  type DbHealthItem,
+  type OutboundDeliveryItem,
+  type OutboundWebhookItem,
+} from '@web/components/OpsGovernancePanel';
 import { formatBytes, formatTimeShort } from '@web/utils/markdown';
 
 export function MonitorView() {
   const [summary, setSummary] = useState<any>(null);
   const [metrics, setMetrics] = useState<any>(null);
   const [costAttr, setCostAttr] = useState<any>(null);
-  const [webhooks, setWebhooks] = useState<Array<{ id: string; url: string; events: string[]; enabled: boolean }>>([]);
-  const [newWhUrl, setNewWhUrl] = useState('');
-  const [whStatus, setWhStatus] = useState('');
+  const [costTrends, setCostTrends] = useState<any>(null);
+  const [dbHealth, setDbHealth] = useState<DbHealthItem | null>(null);
+  const [webhooks, setWebhooks] = useState<OutboundWebhookItem[]>([]);
+  const [deliveries, setDeliveries] = useState<OutboundDeliveryItem[]>([]);
   const [loading, setLoading] = useState(true);
 
   const load = async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const [s, m, wh, ca] = await Promise.all([
+      const [s, m, wh, deliv, ca, ct, dbh] = await Promise.all([
         apiFetch('/api/monitor/summary', { signal }),
         apiFetch('/api/metrics/collaboration', { signal }),
-        apiFetch<{ webhooks: Array<{ id: string; url: string; events: string[]; enabled: boolean }> }>(
-          '/api/control-plane/outbound-webhooks',
-          { signal }
-        ).catch(() => ({ webhooks: [] })),
+        apiFetch<{ webhooks: OutboundWebhookItem[] }>('/api/control-plane/outbound-webhooks', { signal }).catch(() => ({
+          webhooks: [],
+        })),
+        apiFetch<{ deliveries: OutboundDeliveryItem[] }>('/api/control-plane/outbound-webhooks/deliveries?limit=20', {
+          signal,
+        }).catch(() => ({ deliveries: [] })),
         apiFetch('/api/benchmarks/cost-attribution', { signal }).catch(() => null),
+        apiFetch('/api/benchmarks/cost-trends?days=14', { signal }).catch(() => null),
+        apiFetch<DbHealthItem>('/api/ops/db/health', { signal }).catch(() => null),
       ]);
       setSummary(s);
       setMetrics(m);
       setWebhooks(wh.webhooks || []);
+      setDeliveries(deliv.deliveries || []);
       setCostAttr(ca);
+      setCostTrends(ct);
+      setDbHealth(dbh);
     } catch {
       // ignore abort
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleAddWebhook = async () => {
-    const url = newWhUrl.trim();
-    if (!url) return;
-    try {
-      await apiFetch('/api/control-plane/outbound-webhooks', {
-        method: 'POST',
-        body: JSON.stringify({ url }),
-      });
-      setNewWhUrl('');
-      setWhStatus('已添加出站 Webhook 订阅');
-      await load();
-    } catch (err) {
-      setWhStatus(err instanceof Error ? err.message : '添加失败');
-    }
-  };
-
-  const handleDeleteWebhook = async (id: string) => {
-    try {
-      await apiFetch(`/api/control-plane/outbound-webhooks/${id}`, { method: 'DELETE' });
-      setWhStatus('已删除订阅');
-      await load();
-    } catch {}
-  };
-
-  const handleDryRunWebhooks = async () => {
-    try {
-      const res = await apiFetch<{ receipts: Array<{ ok: boolean }> }>('/api/control-plane/outbound-webhooks/test', {
-        method: 'POST',
-        body: JSON.stringify({ event: 'delivery.merged', dryRun: true }),
-      });
-      setWhStatus(`演练完成：已签名 ${res.receipts.length} 条回执 (dry-run)`);
-    } catch (err) {
-      setWhStatus(err instanceof Error ? err.message : '演练失败');
     }
   };
 
@@ -425,151 +404,14 @@ export function MonitorView() {
               </div>
             </div>
 
-            {/* v3.9 FinOps Cost Attribution Board */}
-            {costAttr && (
-              <div className="card overflow-hidden">
-                <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-ui font-semibold text-fg">FinOps 成本归因看板</span>
-                    <span className="chip tone-neutral font-mono tabular-nums">
-                      ${Number(costAttr.totalEstimatedUsd || 0).toFixed(4)}
-                    </span>
-                    <span className="text-xs text-fg-muted font-mono tabular-nums">
-                      {Number(costAttr.totalTokens || 0).toLocaleString()} tokens · {costAttr.totalTurns || 0} turns
-                    </span>
-                  </div>
-                  <a
-                    href="/api/benchmarks/cost-attribution.csv"
-                    download="agentbridge-cost-attribution.csv"
-                    className="btn btn-secondary btn-xs"
-                  >
-                    导出 CSV
-                  </a>
-                </div>
-                <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-line">
-                  <div className="p-3">
-                    <div className="text-xs font-medium text-fg-muted mb-2">Top Workspaces (USD)</div>
-                    {(costAttr.byWorkspace || []).length === 0 ? (
-                      <div className="text-xs text-fg-faint py-4 text-center">暂无成本记录</div>
-                    ) : (
-                      <table className="w-full text-xs">
-                        <thead>
-                          <tr className="text-fg-faint border-b border-line">
-                            <th className="text-left py-1 font-medium">Workspace</th>
-                            <th className="text-right py-1 font-medium">Tokens</th>
-                            <th className="text-right py-1 font-medium">USD</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-line/60">
-                          {(costAttr.byWorkspace || []).slice(0, 6).map((w: any) => (
-                            <tr key={w.workspaceDir}>
-                              <td className="py-1.5 font-mono truncate max-w-[220px]" title={w.workspaceDir}>
-                                {w.workspaceDir}
-                              </td>
-                              <td className="py-1.5 text-right font-mono tabular-nums text-fg-muted">
-                                {Number(w.tokens || 0).toLocaleString()}
-                              </td>
-                              <td className="py-1.5 text-right font-mono tabular-nums text-fg">
-                                ${Number(w.estimatedUsd || 0).toFixed(4)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    )}
-                  </div>
-                  <div className="p-3">
-                    <div className="text-xs font-medium text-fg-muted mb-2">Top Sessions (USD)</div>
-                    {(costAttr.bySession || []).length === 0 ? (
-                      <div className="text-xs text-fg-faint py-4 text-center">暂无会话成本</div>
-                    ) : (
-                      <table className="w-full text-xs">
-                        <thead>
-                          <tr className="text-fg-faint border-b border-line">
-                            <th className="text-left py-1 font-medium">Session</th>
-                            <th className="text-right py-1 font-medium">Turns</th>
-                            <th className="text-right py-1 font-medium">USD</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-line/60">
-                          {(costAttr.bySession || []).slice(0, 6).map((s: any) => (
-                            <tr key={s.sessionId}>
-                              <td className="py-1.5 truncate max-w-[220px]" title={s.title}>
-                                {s.title}
-                              </td>
-                              <td className="py-1.5 text-right font-mono tabular-nums text-fg-muted">{s.turns}</td>
-                              <td className="py-1.5 text-right font-mono tabular-nums text-fg">
-                                ${Number(s.estimatedUsd || 0).toFixed(4)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* v3.8 Outbound Signed Webhook Bus */}
-            <div className="card overflow-hidden">
-              <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-ui font-semibold text-fg">出站 Webhook 治理总线 (HMAC-SHA256)</span>
-                  <span className="chip tone-neutral font-mono tabular-nums">{webhooks.length}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {whStatus && <span className="text-xs text-accent-text">{whStatus}</span>}
-                  <button
-                    type="button"
-                    onClick={() => void handleDryRunWebhooks()}
-                    disabled={webhooks.length === 0}
-                    className="btn btn-secondary btn-xs"
-                  >
-                    演练 (Dry-Run)
-                  </button>
-                </div>
-              </div>
-              <div className="p-4 space-y-3">
-                <div className="flex gap-2">
-                  <input
-                    value={newWhUrl}
-                    onChange={(e) => setNewWhUrl(e.target.value)}
-                    placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
-                    className="input flex-1 text-xs font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleAddWebhook()}
-                    disabled={!newWhUrl.trim()}
-                    className="btn btn-primary btn-sm shrink-0"
-                  >
-                    添加订阅
-                  </button>
-                </div>
-                {webhooks.length === 0 ? (
-                  <div className="text-xs text-fg-muted">暂无出站订阅（支持 blast_radius.blocked / budget.exceeded / delivery.merged / session.completed）</div>
-                ) : (
-                  <div className="divide-y divide-line rounded-lg border border-line">
-                    {webhooks.map((w) => (
-                      <div key={w.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs">
-                        <div className="min-w-0">
-                          <div className="font-mono text-fg truncate">{w.url}</div>
-                          <div className="text-2xs text-fg-faint mt-0.5">{w.events.join(' · ')}</div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteWebhook(w.id)}
-                          className="btn btn-ghost btn-xs text-danger shrink-0"
-                        >
-                          删除
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+            {/* v4.0 Modularized FinOps & Ops Governance Panels */}
+            <FinOpsPanel costAttr={costAttr} costTrends={costTrends} />
+            <OpsGovernancePanel
+              dbHealth={dbHealth}
+              webhooks={webhooks}
+              deliveries={deliveries}
+              onRefresh={load}
+            />
 
             {/* Behavior Stream */}
             <div className="card overflow-hidden">
