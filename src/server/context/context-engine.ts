@@ -7,6 +7,7 @@ import {
 } from '../git/git-context.js';
 import type { AgentBridgeStore } from '../storage/db.js';
 import { nowIso } from '../utils/ids.js';
+import { buildWorkspaceRepoMap } from './repo-map.js';
 
 export interface SessionBrief {
   goal: string;
@@ -130,7 +131,12 @@ function resolveSessionWorkspace(store: AgentBridgeStore, sess: Session): string
   return (sess.workspaceDir || cfg.writePolicy.defaultWorkspace || cfg.writePolicy.allowedDirs[0] || '').trim();
 }
 
-async function formatSessionBriefText(store: AgentBridgeStore, brief: SessionBrief | null, sess: Session): Promise<string> {
+async function formatSessionBriefText(
+  store: AgentBridgeStore,
+  brief: SessionBrief | null,
+  sess: Session,
+  queryHint = ''
+): Promise<string> {
   const lines = ['【会话黑板 · 共享目标与进展】'];
   if (brief?.goal) lines.push(`- 初始目标: ${brief.goal}`);
 
@@ -166,11 +172,14 @@ async function formatSessionBriefText(store: AgentBridgeStore, brief: SessionBri
     const gitBlock = formatGitContextBlock(gitInfo);
     if (gitBlock) lines.push(gitBlock);
 
-    const ledgerHits = store.listLedger(ws, 4);
+    const searchQuery = `${sess.title} ${sess.goal} ${queryHint}`.trim();
+    const ftsHits = searchQuery ? store.searchLedger({ query: searchQuery, workspaceDir: ws, limit: 5 }) : [];
+    const ledgerHits = ftsHits.length > 0 ? ftsHits : store.listLedger(ws, 4);
     if (ledgerHits.length > 0) {
-      lines.push('- 项目级历史决策账本（跨会话沉淀）:');
+      lines.push('- 项目级历史决策账本（FTS5 跨会话相关性召回）:');
       for (const l of ledgerHits) {
-        lines.push(`  ◆ ${l.title}: ${l.summary.slice(0, 140)}`);
+        const cat = l.category || 'decision';
+        lines.push(`  ◆ [${cat}] ${l.title}: ${l.summary.slice(0, 140)}`);
       }
     }
 
@@ -225,6 +234,43 @@ function buildRepoPitfallBlock(store: AgentBridgeStore, sess: Session): string {
   return lines.join('\n');
 }
 
+function buildRepoMapSection(
+  store: AgentBridgeStore,
+  sess: Session,
+  queryHint: string,
+  budgetChars: number,
+  isFirstRound: boolean
+): string {
+  const shouldInject =
+    isFirstRound || sess.debatePreset === 'dev_pipeline' || sess.debatePreset === 'code_review';
+  if (!shouldInject) return '';
+  const ws = resolveSessionWorkspace(store, sess);
+  if (!ws) return '';
+  try {
+    const mapBudget = Math.min(1800, Math.max(400, budgetChars));
+    const map = buildWorkspaceRepoMap(ws, {
+      query: `${sess.title} ${sess.goal} ${queryHint}`.trim(),
+      maxChars: mapBudget,
+    });
+    return map.text;
+  } catch {
+    return '';
+  }
+}
+
+function buildInitialLedgerBlock(store: AgentBridgeStore, sess: Session, queryHint: string): string {
+  const ws = resolveSessionWorkspace(store, sess);
+  if (!ws) return '';
+  const q = `${sess.title} ${sess.goal} ${queryHint}`.trim();
+  const hits = q ? store.searchLedger({ query: q, workspaceDir: ws, limit: 5 }) : store.listLedger(ws, 4);
+  if (hits.length === 0) return '';
+  const lines = ['- 项目级跨会话决策记忆 (FTS5 召回):'];
+  for (const l of hits) {
+    lines.push(`  ◆ [${l.category || 'decision'}] ${l.title}: ${l.summary.slice(0, 140)}`);
+  }
+  return lines.join('\n');
+}
+
 async function buildLiveGitDiffSection(
   store: AgentBridgeStore,
   agentId: string,
@@ -266,16 +312,24 @@ export async function buildAgentContextPack(
   );
   const rawFullChars = allBefore.reduce((acc, m) => acc + m.content.length + 16, 0);
 
+  const queryHint = String(currentMessage?.content || '').slice(0, 400);
+
   if (allBefore.length === 0) {
     const initialParts: string[] = [];
-    const briefBits = [buildVisualVerifyBlock(store, sess), buildRepoPitfallBlock(store, sess)].filter(Boolean);
+    const briefBits = [
+      buildVisualVerifyBlock(store, sess),
+      buildInitialLedgerBlock(store, sess, queryHint),
+      buildRepoPitfallBlock(store, sess),
+    ].filter(Boolean);
     if (briefBits.length > 0) initialParts.push(`【会话背景摘要（跨轮次自动压缩）】\n${briefBits.join('\n')}`);
+    const repoMap = buildRepoMapSection(store, sess, queryHint, 1600, true);
+    if (repoMap) initialParts.push(repoMap);
     const initialDiff = await buildLiveGitDiffSection(store, agentId, sess, 2000);
     if (initialDiff) initialParts.push(initialDiff);
     if (initialParts.length === 0) return { mode: 'empty', contextText: '', stats: emptyStats };
     const combined = initialParts.join('\n\n');
-    const mode = initialDiff && briefBits.length === 0 ? 'git_diff_only' : 'full_window';
-    const hasBrief = briefBits.length > 0;
+    const mode = initialDiff && briefBits.length === 0 && !repoMap ? 'git_diff_only' : 'full_window';
+    const hasBrief = briefBits.length > 0 || Boolean(repoMap);
     return {
       mode,
       contextText: combined,
@@ -396,9 +450,16 @@ export async function buildAgentContextPack(
       Boolean(sess.autoVerifyCmd) ||
       sess.debatePreset === 'dev_pipeline')
   ) {
-    const briefText = (await formatSessionBriefText(store, brief, sess)).slice(0, 2000);
+    const briefText = (await formatSessionBriefText(store, brief, sess, queryHint)).slice(0, 2200);
     sections.push(briefText);
     remainingBudget -= briefText.length + 2;
+    hasBrief = true;
+  }
+
+  const repoMapFull = buildRepoMapSection(store, sess, queryHint, Math.min(1400, Math.floor(remainingBudget * 0.3)), false);
+  if (repoMapFull && remainingBudget > 700) {
+    sections.push(repoMapFull);
+    remainingBudget -= repoMapFull.length + 2;
     hasBrief = true;
   }
 

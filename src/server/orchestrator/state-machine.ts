@@ -6,11 +6,12 @@ import { nowIso, uid } from '../utils/ids.js';
  * Deterministic allowed state transition table for autonomous sessions.
  */
 export const VALID_TRANSITIONS: Record<SessionStatus, ReadonlyArray<SessionStatus>> = {
-  idle: ['idle', 'running', 'waiting_agent', 'paused', 'stopped', 'completed'],
-  running: ['running', 'waiting_agent', 'verifying', 'paused', 'completed', 'stopped'],
-  waiting_agent: ['waiting_agent', 'running', 'verifying', 'paused', 'completed', 'stopped'],
+  idle: ['idle', 'running', 'waiting_agent', 'awaiting_approval', 'paused', 'stopped', 'completed'],
+  running: ['running', 'waiting_agent', 'awaiting_approval', 'verifying', 'paused', 'completed', 'stopped'],
+  waiting_agent: ['waiting_agent', 'running', 'awaiting_approval', 'verifying', 'paused', 'completed', 'stopped'],
+  awaiting_approval: ['awaiting_approval', 'running', 'paused', 'stopped', 'completed'],
   verifying: ['verifying', 'running', 'paused', 'completed', 'stopped'],
-  paused: ['paused', 'running', 'waiting_agent', 'stopped', 'completed'],
+  paused: ['paused', 'running', 'waiting_agent', 'awaiting_approval', 'stopped', 'completed'],
   completed: ['completed', 'running', 'paused', 'stopped'],
   stopped: ['stopped', 'running', 'idle'],
 };

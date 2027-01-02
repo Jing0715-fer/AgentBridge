@@ -79,7 +79,8 @@ export function renderSafeMarkdown(rawText: string): string {
       highlighted = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
     const label = cleanLang || 'text';
-    return `<pre data-lang="${label}"><code class="hljs language-${label}">${highlighted}</code></pre>`;
+    const safeLabel = label.replace(/"/g, '&quot;');
+    return `<div class="code-block" data-lang="${safeLabel}"><div class="code-block-header"><span class="code-block-lang">${safeLabel}</span><button type="button" class="code-copy-btn" data-copy-code="1" aria-label="复制代码">复制</button></div><pre data-lang="${safeLabel}"><code class="hljs language-${safeLabel}">${highlighted}</code></pre></div>`;
   };
 
   renderer.link = ({ href, title, text }) => {
@@ -97,7 +98,7 @@ export function renderSafeMarkdown(rawText: string): string {
   });
 
   return DOMPurify.sanitize(withMentions, {
-    ADD_ATTR: ['target', 'rel', 'data-lang'],
+    ADD_ATTR: ['target', 'rel', 'data-lang', 'data-copy-code', 'type', 'aria-label'],
     FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
     FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover'],
   });

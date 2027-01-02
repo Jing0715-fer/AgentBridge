@@ -2,13 +2,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import type {
   ArenaRecord,
   BlackboardPin,
-  LedgerEntry,
   StateTransition,
   VerificationRun,
   Watchdog,
   WriteProposal,
 } from '../../shared/schemas.js';
-import { normalizeWorkspaceKey, safeJsonParse } from '../utils/ids.js';
+import { safeJsonParse } from '../utils/ids.js';
 
 export class GovernanceRepo {
   constructor(private readonly db: DatabaseSync) {}
@@ -237,58 +236,6 @@ export class GovernanceRepo {
       reason: String(r.reason),
       at: String(r.at),
     }));
-  }
-
-  listLedger(workspaceDir?: string, limit = 100): LedgerEntry[] {
-    let rows: Array<Record<string, unknown>>;
-    if (workspaceDir && workspaceDir.trim()) {
-      const key = normalizeWorkspaceKey(workspaceDir);
-      rows = this.db
-        .prepare(
-          "SELECT * FROM decision_ledger WHERE active = 1 AND (workspace_key = ? OR workspace_key = 'global') ORDER BY created_at DESC LIMIT ?"
-        )
-        .all(key, limit) as Array<Record<string, unknown>>;
-    } else {
-      rows = this.db
-        .prepare('SELECT * FROM decision_ledger WHERE active = 1 ORDER BY created_at DESC LIMIT ?')
-        .all(limit) as Array<Record<string, unknown>>;
-    }
-    return rows.map((r) => ({
-      id: String(r.id),
-      title: String(r.title),
-      summary: String(r.summary),
-      tags: safeJsonParse<string[]>(r.tags_json as string, []),
-      workspaceDir: String(r.workspace_dir || ''),
-      workspaceKey: String(r.workspace_key || 'global'),
-      sourceSessionId: r.source_session_id ? String(r.source_session_id) : null,
-      active: Boolean(r.active),
-      createdAt: String(r.created_at),
-    }));
-  }
-
-  insertLedgerEntry(entry: LedgerEntry): LedgerEntry {
-    this.db
-      .prepare(
-        `INSERT INTO decision_ledger(id, title, summary, tags_json, workspace_dir, workspace_key, source_session_id, active, created_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        entry.id,
-        entry.title,
-        entry.summary,
-        JSON.stringify(entry.tags || []),
-        entry.workspaceDir,
-        entry.workspaceKey,
-        entry.sourceSessionId,
-        entry.active ? 1 : 0,
-        entry.createdAt
-      );
-    return entry;
-  }
-
-  deleteLedgerEntry(id: string): boolean {
-    const res = this.db.prepare('DELETE FROM decision_ledger WHERE id = ?').run(id);
-    return Number(res.changes || 0) > 0;
   }
 
   // ==================== ARENAS ====================

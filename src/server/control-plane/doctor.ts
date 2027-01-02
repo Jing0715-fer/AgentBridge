@@ -147,6 +147,32 @@ export function runGovernanceDoctor(
     },
   });
 
+  // 6. v4.1 Scheduler & Autonomous Cron Health
+  const schedSummary = store.schedules.getSummaryCounts();
+  const since24h = new Date(Date.now() - 86_400_000).toISOString();
+  const recentRuns = store.schedules.listRecentRuns(since24h, 200);
+  const executedRuns = recentRuns.filter((r) => r.status === 'succeeded' || r.status === 'failed');
+  const failedRuns = executedRuns.filter((r) => r.status === 'failed').length;
+  const failureRatePct = executedRuns.length > 0 ? Math.round((failedRuns / executedRuns.length) * 100) : 0;
+  const schedulerWarn = schedSummary.pausedByBreaker > 0 || (executedRuns.length > 0 && failureRatePct > 25);
+  checks.push({
+    id: 'scheduler_health',
+    title: '定时自治引擎健康度',
+    status: schedulerWarn ? 'warn' : 'pass',
+    detail: schedulerWarn
+      ? `发现 ${schedSummary.pausedByBreaker} 个熔断暂停任务，近 24h 失败率 ${failureRatePct}% (${failedRuns}/${executedRuns.length})；请运行 node bridge-cli.mjs cron history <jobId> 排查`
+      : `任务 ${schedSummary.enabled}/${schedSummary.total} 启用 · 近 24h 失败率 ${failureRatePct}% (${failedRuns}/${executedRuns.length})`,
+    metrics: {
+      totalJobs: schedSummary.total,
+      enabledJobs: schedSummary.enabled,
+      pausedByBreaker: schedSummary.pausedByBreaker,
+      recentRuns24h: recentRuns.length,
+      executedRuns24h: executedRuns.length,
+      failedRuns24h: failedRuns,
+      failureRatePct,
+    },
+  });
+
   const hasFail = checks.some((c) => c.status === 'fail');
   const hasWarn = checks.some((c) => c.status === 'warn');
   const overall: DoctorCheckStatus = hasFail ? 'fail' : hasWarn ? 'warn' : 'pass';

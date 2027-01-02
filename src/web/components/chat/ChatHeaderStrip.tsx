@@ -56,6 +56,9 @@ export function ChatHeaderStrip({
             <span className="chip tone-neutral font-mono tabular-nums">
               {session.currentRound}/{session.maxRounds}
             </span>
+            {session.status === 'awaiting_approval' && (
+              <span className="chip tone-warning font-medium">待审批方案</span>
+            )}
             {typeof session.budgetPolicy?.maxEstimatedUsd === 'number' && (
               <span
                 title={`USD 硬熔断预算上限: $${session.budgetPolicy.maxEstimatedUsd.toFixed(2)}`}

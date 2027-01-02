@@ -33,6 +33,7 @@ export function SessionModal() {
   const [cooldownSec, setCooldownSec] = useState(3);
   const [autoVerifyCmd, setAutoVerifyCmd] = useState('');
   const [requireVerify, setRequireVerify] = useState(false);
+  const [requirePlanApproval, setRequirePlanApproval] = useState(false);
   const [silentContract, setSilentContract] = useState(false);
   const [geminiModel, setGeminiModel] = useState('Helium');
   const [geminiMode, setGeminiMode] = useState<'task' | 'chat'>('task');
@@ -59,6 +60,7 @@ export function SessionModal() {
       setCooldownSec(editing.cooldownSec);
       setAutoVerifyCmd(editing.autoVerifyCmd);
       setRequireVerify(editing.requireVerifyBeforeConsensus);
+      setRequirePlanApproval(Boolean(editing.requirePlanApproval));
       setSilentContract(Boolean(editing.silentContract));
       setGeminiModel(editing.geminiModel);
       setGeminiMode(editing.geminiMode);
@@ -80,6 +82,7 @@ export function SessionModal() {
       setCooldownSec(3);
       setAutoVerifyCmd('');
       setRequireVerify(false);
+      setRequirePlanApproval(false);
       setSilentContract(false);
       setGeminiModel(config?.geminiModel || 'Helium');
       setGeminiMode(config?.geminiMode || 'task');
@@ -127,6 +130,7 @@ export function SessionModal() {
         cooldownSec,
         autoVerifyCmd: autoVerifyCmd.trim(),
         requireVerifyBeforeConsensus: requireVerify,
+        requirePlanApproval,
         silentContract,
         geminiModel,
         geminiMode,
@@ -518,6 +522,18 @@ export function SessionModal() {
                 <span className="text-xs text-fg-2">结案前强制验证通过</span>
               </label>
             </div>
+
+            <label className="flex items-center gap-2 cursor-pointer select-none pt-1">
+              <input
+                type="checkbox"
+                checked={requirePlanApproval}
+                onChange={(e) => setRequirePlanApproval(e.target.checked)}
+                className="rounded accent-[var(--accent)]"
+              />
+              <span className="text-xs text-fg-2">
+                第 1 轮方案人工审批门禁 (Plan Approval Gate) — 研发流水线先拆解 Task DAG 并挂起，经人工批准后再编码落盘
+              </span>
+            </label>
 
             <label className="flex items-center gap-2 cursor-pointer select-none pt-1">
               <input

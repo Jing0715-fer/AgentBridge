@@ -186,6 +186,63 @@ function buildToolsForProfile(cfg: McpCliConfig): Tool[] {
         },
       },
     },
+    {
+      name: 'bridge_get_session_budget',
+      description: 'Get live duration, token, cost, and consecutive-failure budget utilization for a session.',
+      inputSchema: {
+        type: 'object',
+        properties: { sessionId: { type: 'string' } },
+        required: ['sessionId'],
+      },
+    },
+    {
+      name: 'bridge_get_worktree_diff',
+      description: 'Read git diff, changed files, and merge conflict pre-check for a session worktree (read-only).',
+      inputSchema: {
+        type: 'object',
+        properties: { sessionId: { type: 'string' } },
+        required: ['sessionId'],
+      },
+    },
+    {
+      name: 'bridge_get_repo_map',
+      description: 'Get compact zero-dependency workspace Repo Map with top exported symbols ranked by query relevance.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          workspaceDir: { type: 'string' },
+          query: { type: 'string' },
+          maxChars: { type: 'number' },
+        },
+      },
+    },
+    {
+      name: 'bridge_search_memory',
+      description: 'Search cross-session Decision Ledger memory using SQLite FTS5 + category filters.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          workspaceDir: { type: 'string' },
+          category: { type: 'string', enum: ['architecture', 'pitfall', 'convention', 'decision'] },
+          limit: { type: 'number' },
+        },
+      },
+    },
+    {
+      name: 'bridge_list_session_tasks',
+      description: 'List Task DAG subtasks (ownerAgent, dependsOn, files, status) for a session.',
+      inputSchema: {
+        type: 'object',
+        properties: { sessionId: { type: 'string' } },
+        required: ['sessionId'],
+      },
+    },
+    {
+      name: 'bridge_list_control_plane_workspaces',
+      description: 'List registered Control Plane repositories and trigger rules (read-only).',
+      inputSchema: { type: 'object', properties: {} },
+    },
   ];
 
   const collabTools: Tool[] = [
@@ -244,6 +301,33 @@ function buildToolsForProfile(cfg: McpCliConfig): Tool[] {
           kind: { type: 'string', enum: ['consensus', 'constraint', 'verification'] },
         },
         required: ['sessionId', 'text'],
+      },
+    },
+    {
+      name: 'bridge_update_task_status',
+      description: 'Update status or result summary of a Task DAG subtask in a session.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string' },
+          taskId: { type: 'string' },
+          status: { type: 'string', enum: ['pending', 'running', 'completed', 'failed', 'skipped'] },
+          resultSummary: { type: 'string' },
+        },
+        required: ['sessionId', 'taskId', 'status'],
+      },
+    },
+    {
+      name: 'bridge_distill_memory',
+      description: 'Distill a session digest into tagged cross-session Decision Ledger memory entries.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string' },
+          category: { type: 'string', enum: ['architecture', 'pitfall', 'convention', 'decision'] },
+          maxEntries: { type: 'number' },
+        },
+        required: ['sessionId'],
       },
     },
   ];
@@ -417,6 +501,45 @@ function buildToolsForProfile(cfg: McpCliConfig): Tool[] {
         required: ['sessionId'],
       },
     },
+    {
+      name: 'bridge_provision_worktree',
+      description: 'Provision an isolated Git Worktree sandbox for a session (never merges or pushes).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string' },
+          baseRepoDir: { type: 'string' },
+        },
+        required: ['sessionId'],
+      },
+    },
+    {
+      name: 'bridge_preview_delivery',
+      description: 'Preview Conventional Commit message, changed files, and Draft PR body (read-only preview; never commits or pushes).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string' },
+        },
+        required: ['sessionId'],
+      },
+    },
+    {
+      name: 'bridge_ingest_control_plane_event',
+      description: 'Ingest a structured Control Plane trigger event subject to Loop Guard and cooldown policies.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          workspaceId: { type: 'string' },
+          repoDir: { type: 'string' },
+          kind: { type: 'string', enum: ['cron_verify', 'git_hook', 'webhook'] },
+          eventName: { type: 'string' },
+          summary: { type: 'string' },
+          dedupeKey: { type: 'string' },
+        },
+        required: ['kind', 'summary'],
+      },
+    },
   ];
 
   if (cfg.profile === 'read_only') return readOnlyTools;
@@ -429,7 +552,7 @@ export function createAgentBridgeMcpServer(cfg: McpCliConfig): Server {
   const allowedToolNames = new Set(allowedTools.map((t) => t.name));
 
   const server = new Server(
-    { name: `agent-bridge-mcp-${cfg.agent}`, version: '3.0.0' },
+    { name: `agent-bridge-mcp-${cfg.agent}`, version: '4.1.0' },
     { capabilities: { tools: {}, resources: {}, prompts: {} } }
   );
 
@@ -473,6 +596,18 @@ export function createAgentBridgeMcpServer(cfg: McpCliConfig): Server {
         mimeType: 'application/json',
         description: 'Structured latency, success rate, and context savings metrics.',
       },
+      {
+        uri: 'agentbridge://control-plane/workspaces',
+        name: 'Control Plane Registered Workspaces',
+        mimeType: 'application/json',
+        description: 'Registered repositories and trigger rules in the AgentBridge Control Plane.',
+      },
+      {
+        uri: 'agentbridge://deliveries/recent',
+        name: 'Recent Delivery Records',
+        mimeType: 'application/json',
+        description: 'Recent verified commits, PR drafts, and worktree merges recorded by AgentBridge.',
+      },
     ];
     try {
       const { sessions } = await hubRequest(cfg, '/api/sessions', { timeoutMs: 8000 });
@@ -496,6 +631,14 @@ export function createAgentBridgeMcpServer(cfg: McpCliConfig): Server {
     }
     if (uri === 'agentbridge://metrics/collaboration') {
       const data = await hubRequest(cfg, '/api/metrics/collaboration');
+      return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    }
+    if (uri === 'agentbridge://control-plane/workspaces') {
+      const data = await hubRequest(cfg, '/api/control-plane/workspaces');
+      return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
+    }
+    if (uri === 'agentbridge://deliveries/recent') {
+      const data = await hubRequest(cfg, '/api/deliveries?limit=30');
       return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }] };
     }
     const bbMatch = uri.match(/^agentbridge:\/\/session\/([a-zA-Z0-9_-]+)\/blackboard$/);
@@ -724,6 +867,73 @@ async function executeToolCall(cfg: McpCliConfig, name: string, args: Record<str
       });
     case 'bridge_delivery_attestation':
       return hubRequest(cfg, `/api/sessions/${encodeURIComponent(args.sessionId)}/attestation`);
+    case 'bridge_get_session_budget':
+      return hubRequest(cfg, `/api/sessions/${encodeURIComponent(args.sessionId)}/budget`);
+    case 'bridge_get_worktree_diff':
+      return hubRequest(cfg, `/api/sessions/${encodeURIComponent(args.sessionId)}/worktree/diff`);
+    case 'bridge_get_repo_map': {
+      const params = new URLSearchParams();
+      if (args.workspaceDir) params.set('workspaceDir', String(args.workspaceDir));
+      if (args.query) params.set('query', String(args.query));
+      if (args.maxChars) params.set('maxChars', String(args.maxChars));
+      const qs = params.toString();
+      return hubRequest(cfg, `/api/workspace/repo-map${qs ? `?${qs}` : ''}`);
+    }
+    case 'bridge_search_memory': {
+      const params = new URLSearchParams();
+      if (args.query) params.set('q', String(args.query));
+      if (args.workspaceDir) params.set('workspaceDir', String(args.workspaceDir));
+      if (args.category) params.set('category', String(args.category));
+      if (args.limit) params.set('limit', String(args.limit));
+      const qs = params.toString();
+      return hubRequest(cfg, `/api/ledger/search${qs ? `?${qs}` : ''}`);
+    }
+    case 'bridge_list_session_tasks':
+      return hubRequest(cfg, `/api/sessions/${encodeURIComponent(args.sessionId)}/tasks`);
+    case 'bridge_list_control_plane_workspaces':
+      return hubRequest(cfg, '/api/control-plane/workspaces');
+    case 'bridge_update_task_status':
+      return hubRequest(
+        cfg,
+        `/api/sessions/${encodeURIComponent(args.sessionId)}/tasks/${encodeURIComponent(args.taskId)}`,
+        {
+          method: 'PATCH',
+          body: {
+            status: args.status,
+            ...(args.resultSummary !== undefined ? { resultSummary: String(args.resultSummary) } : {}),
+          },
+        }
+      );
+    case 'bridge_distill_memory':
+      return hubRequest(cfg, `/api/sessions/${encodeURIComponent(args.sessionId)}/digest-to-ledger`, {
+        method: 'POST',
+        body: {
+          category: args.category,
+          maxEntries: args.maxEntries,
+        },
+      });
+    case 'bridge_provision_worktree':
+      return hubRequest(cfg, `/api/sessions/${encodeURIComponent(args.sessionId)}/worktree/provision`, {
+        method: 'POST',
+        body: { baseRepoDir: args.baseRepoDir },
+      });
+    case 'bridge_preview_delivery':
+      return hubRequest(cfg, `/api/sessions/${encodeURIComponent(args.sessionId)}/deliver/preview`, {
+        method: 'POST',
+        body: {},
+      });
+    case 'bridge_ingest_control_plane_event':
+      return hubRequest(cfg, '/api/control-plane/events', {
+        method: 'POST',
+        body: {
+          workspaceId: args.workspaceId,
+          repoDir: args.repoDir,
+          kind: args.kind,
+          eventName: args.eventName,
+          summary: args.summary,
+          dedupeKey: args.dedupeKey,
+        },
+      });
     default:
       throw new Error(`Unknown tool: ${name}`);
   }

@@ -17,7 +17,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SUBCOMMANDS = new Set(['pareto', 'cost', 'checkpoint', 'attest', 'backup', 'doctor', 'help', '--help', '-h']);
+const SUBCOMMANDS = new Set([
+  'pareto',
+  'cost',
+  'checkpoint',
+  'attest',
+  'backup',
+  'doctor',
+  'cron',
+  'help',
+  '--help',
+  '-h',
+]);
 
 function resolveDefaultToken() {
   if (process.env.AGENT_BRIDGE_TOKEN) return process.env.AGENT_BRIDGE_TOKEN;
@@ -50,6 +61,15 @@ function parseArgs(argv) {
     vacuum: false,
     label: '',
     repo: '',
+    name: '',
+    type: '',
+    cron: '',
+    every: '',
+    maxUsd: '',
+    onlyChanged: false,
+    limit: '',
+    prompt: '',
+    title: '',
   };
 
   for (let i = startIdx; i < argv.length; i += 1) {
@@ -63,6 +83,15 @@ function parseArgs(argv) {
     else if (k === '--token' && next) { args.token = next; i += 1; }
     else if (k === '--label' && next) { args.label = next; i += 1; }
     else if (k === '--repo' && next) { args.repo = next; i += 1; }
+    else if (k === '--name' && next) { args.name = next; i += 1; }
+    else if (k === '--type' && next) { args.type = next; i += 1; }
+    else if (k === '--cron' && next) { args.cron = next; i += 1; }
+    else if (k === '--every' && next) { args.every = next; i += 1; }
+    else if (k === '--max-usd' && next) { args.maxUsd = next; i += 1; }
+    else if (k === '--limit' && next) { args.limit = next; i += 1; }
+    else if (k === '--prompt' && next) { args.prompt = next; i += 1; }
+    else if (k === '--title' && next) { args.title = next; i += 1; }
+    else if (k === '--only-changed') { args.onlyChanged = true; }
     else if (k === '--csv') { args.csv = true; }
     else if (k === '--verify') { args.verify = true; }
     else if (k === '--md') { args.md = true; }
@@ -86,7 +115,7 @@ function authHeaders(extra = {}) {
 }
 
 function printHelp() {
-  console.log(`AgentBridge v4.0 CLI
+  console.log(`AgentBridge v4.1 CLI
 
 Bridge Mode:
   node bridge-cli.mjs --agent <handle> [--cmd "<bin> [args]"] [--host 127.0.0.1] [--port 3880]
@@ -97,7 +126,12 @@ DevOps Subcommands:
   node bridge-cli.mjs checkpoint <sessionId> [--label "..."]  Save a deterministic session checkpoint
   node bridge-cli.mjs attest <sessionId> [--verify] [--md]    Fetch/verify SHA-256 Delivery Attestation
   node bridge-cli.mjs backup [--label "..."] [--vacuum]       Run WAL checkpoint + hot SQLite backup
-  node bridge-cli.mjs doctor [--repo <path>]                  Run Policy-as-Code, SQLite & Webhook governance doctor`);
+  node bridge-cli.mjs doctor [--repo <path>]                  Run Policy-as-Code, SQLite, Webhook & Scheduler doctor
+  node bridge-cli.mjs cron list                               List all scheduled autonomous jobs
+  node bridge-cli.mjs cron add --name <n> --type <t> [--cron "<expr>" | --every <ms>] [--repo <p>] [--max-usd <n>] [--only-changed]
+  node bridge-cli.mjs cron run <jobId>                        Trigger a scheduled job immediately
+  node bridge-cli.mjs cron pause|resume <jobId>               Pause or resume a scheduled job
+  node bridge-cli.mjs cron history <jobId> [--limit 20]       Inspect execution ledger for a scheduled job`);
 }
 
 function verifyAttestationDigest(manifest) {
@@ -205,6 +239,80 @@ async function runSubcommand() {
     console.log(JSON.stringify(data, null, 2));
     if (!data.ok) process.exit(1);
     return;
+  }
+
+  if (subcommand === 'cron') {
+    const action = positional[0] || 'list';
+    if (action === 'list') {
+      const resp = await fetch(`${hubBase}/api/control-plane/schedules`, { headers: authHeaders() });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      console.log(JSON.stringify(await resp.json(), null, 2));
+      return;
+    }
+    if (action === 'add') {
+      if (!parsed.name || !parsed.type) {
+        throw new Error('Usage: node bridge-cli.mjs cron add --name <name> --type <jobType> [--cron "<expr>" | --every <ms>]');
+      }
+      const payload = {};
+      if (parsed.prompt) payload.prompt = parsed.prompt;
+      if (parsed.title) payload.title = parsed.title;
+      const body = {
+        name: parsed.name,
+        jobType: parsed.type,
+        scheduleKind: parsed.every && !parsed.cron ? 'interval' : 'cron',
+        ...(parsed.cron ? { cronExpr: parsed.cron } : {}),
+        ...(parsed.every ? { intervalMs: Number(parsed.every) } : {}),
+        ...(parsed.repo ? { repoDir: parsed.repo } : {}),
+        ...(parsed.maxUsd ? { maxDailyUsd: Number(parsed.maxUsd) } : {}),
+        onlyWhenRepoChanged: Boolean(parsed.onlyChanged),
+        payload,
+      };
+      const resp = await fetch(`${hubBase}/api/control-plane/schedules`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(body),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      console.log(JSON.stringify(await resp.json(), null, 2));
+      return;
+    }
+    if (action === 'run') {
+      const jobId = positional[1];
+      if (!jobId) throw new Error('Usage: node bridge-cli.mjs cron run <jobId>');
+      const resp = await fetch(`${hubBase}/api/control-plane/schedules/${encodeURIComponent(jobId)}/run`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: '{}',
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      console.log(JSON.stringify(await resp.json(), null, 2));
+      return;
+    }
+    if (action === 'pause' || action === 'resume') {
+      const jobId = positional[1];
+      if (!jobId) throw new Error(`Usage: node bridge-cli.mjs cron ${action} <jobId>`);
+      const resp = await fetch(`${hubBase}/api/control-plane/schedules/${encodeURIComponent(jobId)}/toggle`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ enabled: action === 'resume' }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      console.log(JSON.stringify(await resp.json(), null, 2));
+      return;
+    }
+    if (action === 'history') {
+      const jobId = positional[1];
+      if (!jobId) throw new Error('Usage: node bridge-cli.mjs cron history <jobId> [--limit 20]');
+      const limit = Math.min(200, Math.max(1, Number(parsed.limit) || 20));
+      const resp = await fetch(
+        `${hubBase}/api/control-plane/schedules/${encodeURIComponent(jobId)}/runs?limit=${limit}`,
+        { headers: authHeaders() }
+      );
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      console.log(JSON.stringify(await resp.json(), null, 2));
+      return;
+    }
+    throw new Error(`Unknown cron action "${action}". Expected: list | add | run | pause | resume | history`);
   }
 }
 

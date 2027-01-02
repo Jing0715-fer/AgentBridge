@@ -1,4 +1,4 @@
-import type { Message, Session } from '../../shared/schemas.js';
+import type { Message, PendingPlanTask, Session, SessionTask } from '../../shared/schemas.js';
 import { getGitDiffContext, getGitWorkspaceContext } from '../git/git-context.js';
 import type { ActiveTurnRegistry } from '../runners/process-runner.js';
 import type { SseBroker } from '../sse/broker.js';
@@ -8,13 +8,47 @@ import { evaluateSessionBudget, recommendParetoProvider } from '../telemetry/met
 import { nowIso, uid } from '../utils/ids.js';
 import { computeVerifyErrorSignature, type AutoVerifyController } from './auto-verify-controller.js';
 import { createSessionCheckpoint, resumeSessionFromCheckpoint } from './checkpoint.js';
-import { parseOrchestrationDirectives } from './directive-parser.js';
+import { parseOrchestrationDirectives, parsePlanAndTasksBlock, sanitizeTaskDag } from './directive-parser.js';
 import { buildSessionDigest } from './digest-adr.js';
 import { recordStateTransition } from './state-machine.js';
 import type { OrchestrationStrategy } from './strategies/types.js';
 import { buildVisualVerifyMultimodalFeedback, executeVisualVerification } from './verification-gate.js';
 
 const BLIND_BATCH_TIMEOUT_MS = 10 * 60 * 1000;
+
+/**
+ * Selects a conflict-free wave of ready DAG tasks whose dependencies are all terminal
+ * ('completed' | 'skipped'), guaranteeing distinct ownerAgents and disjoint target files.
+ */
+export function selectConflictFreeTaskWave(tasks: SessionTask[], validParticipants: string[]): SessionTask[] {
+  const statusById = new Map(tasks.map((t) => [t.id, t.status]));
+  const ready = tasks.filter(
+    (t) =>
+      t.status === 'pending' &&
+      t.dependsOn.every((depId) => {
+        const st = statusById.get(depId);
+        return st === 'completed' || st === 'skipped' || st === undefined;
+      })
+  );
+  if (ready.length === 0) return [];
+
+  const wave: SessionTask[] = [];
+  const usedOwners = new Set<string>();
+  const usedFiles = new Set<string>();
+  const fallbackOwner = validParticipants[0] || 'codex';
+
+  for (const task of ready) {
+    const owner = validParticipants.includes(task.ownerAgent) ? task.ownerAgent : fallbackOwner;
+    if (usedOwners.has(owner)) continue;
+    const normFiles = task.files.map((f) => f.replace(/\\/g, '/').toLowerCase()).filter(Boolean);
+    if (normFiles.some((f) => usedFiles.has(f))) continue;
+
+    wave.push(owner === task.ownerAgent ? task : { ...task, ownerAgent: owner });
+    usedOwners.add(owner);
+    for (const f of normFiles) usedFiles.add(f);
+  }
+  return wave;
+}
 
 export interface TurnRunnerDeps {
   store: AgentBridgeStore;
@@ -122,6 +156,139 @@ export class SessionTurnRunner {
     const participants = sess.participants.filter((p) => p !== 'you');
     const nextRound = sess.currentRound + 1;
     const quorum = Math.max(1, Math.min(2, participants.length));
+
+    // M6 Level-2: Lightweight Task DAG Scheduling (when pending session_tasks exist)
+    const allTasks = store.listSessionTasks(sess.id);
+    const hasPendingTasks = allTasks.some((t) => t.status === 'pending');
+    if (hasPendingTasks) {
+      if (sess.currentRound >= sess.maxRounds) {
+        this.finalizeSession(sess, `达到设定轮数上限 (${sess.maxRounds} 轮)，仍有未完成子任务`);
+        return;
+      }
+      const wave = selectConflictFreeTaskWave(allTasks, participants);
+      if (wave.length === 0) {
+        pauseSession(sess.id, 'Task DAG 存在阻塞子任务（前置依赖失败或未就绪），已暂停等待人工处理');
+        return;
+      }
+      const ts = nowIso();
+      for (const t of wave) {
+        store.upsertSessionTask({ ...t, status: 'running', updatedAt: ts });
+      }
+      sse.broadcast('tasks_updated', { sessionId: sess.id, tasks: store.listSessionTasks(sess.id) });
+
+      const buildTaskPrompt = (t: SessionTask) => {
+        const filesHint = t.files.length > 0 ? `\n目标文件：${t.files.join(', ')}` : '';
+        const descHint = t.description ? `\n任务详情：${t.description}` : '';
+        const silentRule = sess.silentContract
+          ? '\n【静默契约已启用】仅输出 [PATCH-FILE]/[WRITE-FILE] 补丁、验证命令与简短完成结论。'
+          : '';
+        return `@${t.ownerAgent} [Task DAG · ${t.id} · 第 ${nextRound}/${sess.maxRounds} 轮] 请完成子任务：「${t.title}」${filesHint}${descHint}${silentRule}\n完成后请简要总结改动结果。`;
+      };
+
+      if (wave.length >= 2) {
+        const batchId = uid('dag');
+        const taskMap: Record<string, string> = {};
+        for (const t of wave) taskMap[t.ownerAgent] = t.id;
+        sess.activeBlindBatch = {
+          id: batchId,
+          round: nextRound,
+          expected: wave.map((t) => t.ownerAgent),
+          received: [],
+          failed: [],
+          startedAt: ts,
+          completedAt: null,
+          kind: 'task_dag',
+          taskMap,
+        };
+        sess.status = 'waiting_agent';
+        sess.currentSpeaker = null;
+        sess.updatedAt = ts;
+        store.upsertSession(sess);
+        sse.broadcast('session_updated', sess);
+
+        const bt = setTimeout(() => {
+          this.blindTimers.delete(sess.id);
+          const latest = store.getSession(sess.id);
+          if (!latest || latest.turnEpoch !== expectedEpoch || latest.activeBlindBatch?.id !== batchId) return;
+          for (const p of latest.activeBlindBatch.expected) {
+            if (!latest.activeBlindBatch.received.includes(p) && !latest.activeBlindBatch.failed.includes(p)) {
+              latest.activeBlindBatch.failed.push(p);
+              const mappedTaskId = latest.activeBlindBatch.taskMap?.[p];
+              if (mappedTaskId) {
+                const tk = store.getSessionTask(latest.id, mappedTaskId);
+                if (tk && tk.status === 'running') {
+                  store.upsertSessionTask({ ...tk, status: 'failed', resultSummary: '并行子任务执行超时', updatedAt: nowIso() });
+                }
+              }
+            }
+          }
+          sse.broadcast('tasks_updated', { sessionId: latest.id, tasks: store.listSessionTasks(latest.id) });
+          this.completeBlindBatch(latest, expectedEpoch);
+        }, BLIND_BATCH_TIMEOUT_MS);
+        if (typeof bt.unref === 'function') bt.unref();
+        this.blindTimers.set(sess.id, bt);
+
+        for (const t of wave) {
+          if (sess.executionEngine === 'sandbox') {
+            createAndRouteMessage({
+              channelId: sess.channelId,
+              sessionId: sess.id,
+              senderId: t.ownerAgent,
+              content: `[沙箱 Task DAG · ${t.id}] @${t.ownerAgent} 已并行完成子任务「${t.title}」。`,
+              roundNumber: nextRound,
+              sourceTransport: 'sandbox',
+              bypassRateLimit: true,
+              expectedEpoch,
+            });
+          } else {
+            createAndRouteMessage({
+              channelId: sess.channelId,
+              sessionId: sess.id,
+              senderId: 'you',
+              content: buildTaskPrompt(t),
+              roundNumber: nextRound,
+              sourceTransport: 'orchestrator',
+              bypassRateLimit: true,
+              expectedEpoch,
+            });
+          }
+        }
+        return;
+      }
+
+      // Single ready DAG task
+      const singleTask = wave[0]!;
+      sess.currentSpeaker = singleTask.ownerAgent;
+      sess.status = 'waiting_agent';
+      sess.updatedAt = ts;
+      store.upsertSession(sess);
+      sse.broadcast('session_updated', sess);
+
+      if (sess.executionEngine === 'sandbox') {
+        createAndRouteMessage({
+          channelId: sess.channelId,
+          sessionId: sess.id,
+          senderId: singleTask.ownerAgent,
+          content: `[沙箱 Task DAG · ${singleTask.id}] @${singleTask.ownerAgent} 已完成子任务「${singleTask.title}」。`,
+          roundNumber: nextRound,
+          sourceTransport: 'sandbox',
+          bypassRateLimit: true,
+          expectedEpoch,
+        });
+      } else {
+        createAndRouteMessage({
+          channelId: sess.channelId,
+          sessionId: sess.id,
+          senderId: 'you',
+          content: buildTaskPrompt(singleTask),
+          roundNumber: nextRound,
+          sourceTransport: 'orchestrator',
+          bypassRateLimit: true,
+          expectedEpoch,
+        });
+      }
+      return;
+    }
 
     // v3.7: Automatic pre-turn checkpoint for deterministic crash/regression rollback
     if (nextRound === 1 || Boolean(sess.autoVerifyCmd) || nextRound % 2 === 0) {
@@ -260,28 +427,140 @@ export class SessionTurnRunner {
       this.blindTimers.delete(sess.id);
     }
     if (sess.turnEpoch !== expectedEpoch) return;
+    const batchKind = sess.activeBlindBatch?.kind ?? 'blind';
     sess.activeBlindBatch = null;
     sess.currentRound += 1;
     sess.updatedAt = nowIso();
 
     if (sess.stepOnly) {
-      recordStateTransition(store, sess, 'paused', '并行盲审单步完成');
+      recordStateTransition(store, sess, 'paused', batchKind === 'task_dag' ? 'Task DAG 并行波次单步完成' : '并行盲审单步完成');
       sess.status = 'paused';
       sess.stepOnly = false;
       store.upsertSession(sess);
       sse.broadcast('session_updated', sess);
       return;
     }
+    if (batchKind === 'task_dag') {
+      const remaining = store.listSessionTasks(sess.id).filter((t) => t.status === 'pending' || t.status === 'running');
+      if (remaining.length === 0 && sess.autoVerifyCmd) {
+        const participants = sess.participants.filter((p) => p !== 'you');
+        const quorum = Math.max(1, Math.min(2, participants.length));
+        store.upsertSession(sess);
+        sse.broadcast('session_updated', sess);
+        void this.runAutoVerifyGate(sess, expectedEpoch, quorum);
+        return;
+      }
+    }
     if (sess.currentRound >= sess.maxRounds) {
-      this.finalizeSession(sess, '并行盲审达到轮数上限');
+      this.finalizeSession(sess, batchKind === 'task_dag' ? 'Task DAG 达到轮数上限' : '并行盲审达到轮数上限');
       return;
     }
 
-    recordStateTransition(store, sess, 'running', '并行盲审首轮集齐，进入交叉综合裁决');
+    recordStateTransition(
+      store,
+      sess,
+      'running',
+      batchKind === 'task_dag' ? 'Task DAG 并行波次完成，进入下一阶段' : '并行盲审首轮集齐，进入交叉综合裁决'
+    );
     sess.status = 'running';
     store.upsertSession(sess);
     sse.broadcast('session_updated', sess);
     this.scheduleNextTurn(sess.id, expectedEpoch);
+  }
+
+  approveSessionPlan(
+    sessionId: string,
+    opts: { summary?: string; tasks?: PendingPlanTask[]; note?: string } = {}
+  ): Session {
+    const { store, sse, createAndRouteMessage } = this.deps;
+    const sess = store.getSession(sessionId);
+    if (!sess) throw new Error('会话不存在');
+    if (sess.status !== 'awaiting_approval' && !sess.pendingPlan) {
+      throw new Error('当前会话未处于待审批方案状态');
+    }
+
+    const participants = sess.participants.filter((p) => p !== 'you');
+    const sourceTasks = opts.tasks ?? sess.pendingPlan?.tasks ?? [];
+    const cleanTasks = sanitizeTaskDag(sourceTasks, participants);
+    const ts = nowIso();
+
+    if (cleanTasks.length > 0) {
+      store.clearSessionTasks(sess.id);
+      for (const pt of cleanTasks) {
+        store.upsertSessionTask({
+          id: pt.id,
+          sessionId: sess.id,
+          title: pt.title,
+          description: pt.description || '',
+          ownerAgent: pt.ownerAgent,
+          dependsOn: pt.dependsOn || [],
+          files: pt.files || [],
+          status: 'pending',
+          resultSummary: '',
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
+      sse.broadcast('tasks_updated', { sessionId: sess.id, tasks: store.listSessionTasks(sess.id) });
+    }
+
+    this.clearSessionTimers(sess.id);
+    recordStateTransition(store, sess, 'running', `人工已批准实施方案 (${cleanTasks.length} 项任务)`);
+    sess.pendingPlan = null;
+    sess.status = 'running';
+    sess.turnEpoch += 1;
+    sess.updatedAt = ts;
+    store.upsertSession(sess);
+    sse.broadcast('session_updated', sess);
+
+    const noteLine = opts.note?.trim() ? `\n补充指令：${opts.note.trim()}` : '';
+    createAndRouteMessage({
+      channelId: sess.channelId,
+      sessionId: sess.id,
+      senderId: 'you',
+      content: `[Plan 审批通过 · 已启动执行]\n已批准 ${cleanTasks.length} 项任务${opts.summary ? `：${opts.summary}` : ''}。${noteLine}`,
+      sourceTransport: 'system-banner',
+      bypassRateLimit: true,
+    });
+
+    this.scheduleNextTurn(sess.id, sess.turnEpoch, 200);
+    return sess;
+  }
+
+  rejectSessionPlan(sessionId: string, feedback: string): Session {
+    const { store, sse, createAndRouteMessage } = this.deps;
+    const sess = store.getSession(sessionId);
+    if (!sess) throw new Error('会话不存在');
+    if (sess.status !== 'awaiting_approval' && !sess.pendingPlan) {
+      throw new Error('当前会话未处于待审批方案状态');
+    }
+
+    const cleanFeedback = String(feedback || '').trim() || '请重新细化方案并拆分清晰的子任务依赖。';
+    const ts = nowIso();
+    this.clearSessionTimers(sess.id);
+    store.clearSessionTasks(sess.id);
+    sse.broadcast('tasks_updated', { sessionId: sess.id, tasks: [] });
+
+    recordStateTransition(store, sess, 'running', `人工退回方案并要求重规划: ${cleanFeedback.slice(0, 80)}`);
+    sess.pendingPlan = null;
+    sess.currentRound = Math.max(0, sess.currentRound - 1);
+    sess.status = 'running';
+    sess.turnEpoch += 1;
+    sess.updatedAt = ts;
+    store.upsertSession(sess);
+    sse.broadcast('session_updated', sess);
+
+    createAndRouteMessage({
+      channelId: sess.channelId,
+      sessionId: sess.id,
+      senderId: 'you',
+      content: `[Plan 审批退回 · 请重新规划]\n修改意见：${cleanFeedback}`,
+      sourceTransport: 'system-banner',
+      bypassRateLimit: true,
+    });
+
+    this.scheduleNextTurn(sess.id, sess.turnEpoch, 200);
+    return sess;
   }
 
   finalizeSession(sess: Session, reason: string): void {
@@ -324,6 +603,18 @@ export class SessionTurnRunner {
       const batch = sess.activeBlindBatch;
       if (batch.expected.includes(msg.senderId) && !batch.received.includes(msg.senderId)) {
         batch.received.push(msg.senderId);
+        if (batch.kind === 'task_dag' && batch.taskMap?.[msg.senderId]) {
+          const tk = store.getSessionTask(sess.id, batch.taskMap[msg.senderId]!);
+          if (tk) {
+            store.upsertSessionTask({
+              ...tk,
+              status: 'completed',
+              resultSummary: msg.content.replace(/\s+/g, ' ').trim().slice(0, 240),
+              updatedAt: nowIso(),
+            });
+            sse.broadcast('tasks_updated', { sessionId: sess.id, tasks: store.listSessionTasks(sess.id) });
+          }
+        }
       }
       if (new Set([...batch.received, ...batch.failed]).size >= batch.expected.length) {
         this.completeBlindBatch(sess, sess.turnEpoch);
@@ -342,6 +633,22 @@ export class SessionTurnRunner {
     sess.currentRound += 1;
     sess.consecutiveErrors = 0;
 
+    // Complete any single running DAG task owned by this speaker
+    let completedSingleTask = false;
+    const runningTask = store
+      .listSessionTasks(sess.id)
+      .find((t) => t.status === 'running' && t.ownerAgent === msg.senderId);
+    if (runningTask) {
+      store.upsertSessionTask({
+        ...runningTask,
+        status: 'completed',
+        resultSummary: msg.content.replace(/\s+/g, ' ').trim().slice(0, 240),
+        updatedAt: nowIso(),
+      });
+      sse.broadcast('tasks_updated', { sessionId: sess.id, tasks: store.listSessionTasks(sess.id) });
+      completedSingleTask = true;
+    }
+
     const directives = parseOrchestrationDirectives(msg.content, sess.participants);
     if (directives.votedConsensus && !sess.consensusVotes.includes(msg.senderId)) {
       sess.consensusVotes.push(msg.senderId);
@@ -355,6 +662,20 @@ export class SessionTurnRunner {
 
     const participants = sess.participants.filter((p) => p !== 'you');
     const quorum = Math.max(1, Math.min(2, participants.length));
+
+    // If a single DAG subtask finished and more pending subtasks remain, continue scheduling DAG before running final verify gate
+    if (completedSingleTask && !sess.stepOnly) {
+      const remainingPending = store.listSessionTasks(sess.id).some((t) => t.status === 'pending');
+      if (remainingPending && sess.currentRound < sess.maxRounds) {
+        sess.status = 'running';
+        sess.updatedAt = nowIso();
+        store.upsertSession(sess);
+        sse.broadcast('session_updated', sess);
+        this.scheduleNextTurn(sess.id, capturedEpoch);
+        return;
+      }
+    }
+
     const decision = selectStrategy(sess).onAgentReply(
       { session: sess, participants, nextRound: sess.currentRound + 1, quorum },
       {
@@ -366,6 +687,49 @@ export class SessionTurnRunner {
         roundNumber: msg.roundNumber,
       }
     );
+
+    // M6 Level-1 Plan Approval Gate pause
+    if (decision.action === 'await_plan_approval') {
+      const parsedPlan = parsePlanAndTasksBlock(msg.content, participants);
+      const ts = nowIso();
+      this.clearSessionTimers(sess.id);
+      recordStateTransition(store, sess, 'awaiting_approval', decision.reason, msg.senderId);
+      sess.pendingPlan = {
+        summary: parsedPlan.summary,
+        tasks: parsedPlan.tasks,
+        proposedBy: msg.senderId,
+        proposedAt: ts,
+        sourceMessageId: msg.id,
+      };
+      sess.status = 'awaiting_approval';
+      sess.currentSpeaker = null;
+      sess.stepOnly = false;
+      sess.turnEpoch += 1;
+      sess.updatedAt = ts;
+      store.upsertSession(sess);
+
+      // Pre-populate draft tasks in SQLite for immediate preview on the Task Board
+      store.clearSessionTasks(sess.id);
+      for (const pt of parsedPlan.tasks) {
+        store.upsertSessionTask({
+          id: pt.id,
+          sessionId: sess.id,
+          title: pt.title,
+          description: pt.description || '',
+          ownerAgent: pt.ownerAgent,
+          dependsOn: pt.dependsOn || [],
+          files: pt.files || [],
+          status: 'pending',
+          resultSummary: '',
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
+      sse.broadcast('tasks_updated', { sessionId: sess.id, tasks: store.listSessionTasks(sess.id) });
+      sse.broadcast('session_updated', sess);
+      sse.broadcast('plan_approval_requested', { sessionId: sess.id, pendingPlan: sess.pendingPlan });
+      return;
+    }
 
     if (decision.action === 'pause') {
       recordStateTransition(store, sess, 'paused', decision.reason);
@@ -688,6 +1052,18 @@ export class SessionTurnRunner {
       const batch = sess.activeBlindBatch;
       if (batch.expected.includes(failedAgentId) && !batch.failed.includes(failedAgentId)) {
         batch.failed.push(failedAgentId);
+        if (batch.kind === 'task_dag' && batch.taskMap?.[failedAgentId]) {
+          const tk = store.getSessionTask(sess.id, batch.taskMap[failedAgentId]!);
+          if (tk) {
+            store.upsertSessionTask({
+              ...tk,
+              status: 'failed',
+              resultSummary: errorMsg.slice(0, 240),
+              updatedAt: nowIso(),
+            });
+            sse.broadcast('tasks_updated', { sessionId: sess.id, tasks: store.listSessionTasks(sess.id) });
+          }
+        }
       }
       if (new Set([...batch.received, ...batch.failed]).size >= batch.expected.length) {
         this.completeBlindBatch(sess, sess.turnEpoch);
@@ -701,6 +1077,19 @@ export class SessionTurnRunner {
 
     if (sess.status !== 'waiting_agent' && sess.status !== 'running') return;
     if (sess.currentSpeaker && sess.currentSpeaker !== failedAgentId) return;
+
+    const failedTask = store
+      .listSessionTasks(sess.id)
+      .find((t) => t.status === 'running' && t.ownerAgent === failedAgentId);
+    if (failedTask) {
+      store.upsertSessionTask({
+        ...failedTask,
+        status: 'failed',
+        resultSummary: errorMsg.slice(0, 240),
+        updatedAt: nowIso(),
+      });
+      sse.broadcast('tasks_updated', { sessionId: sess.id, tasks: store.listSessionTasks(sess.id) });
+    }
 
     sess.consecutiveErrors += 1;
     const maxFailures = sess.budgetPolicy?.maxConsecutiveFailures ?? 3;

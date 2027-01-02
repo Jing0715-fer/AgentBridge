@@ -27,7 +27,11 @@ export type SseEventName =
   | 'delivery_updated'
   | 'budget_exceeded'
   | 'control_plane_updated'
-  | 'visual_verify_completed';
+  | 'visual_verify_completed'
+  | 'plan_approval_requested'
+  | 'tasks_updated'
+  | 'provider_failover'
+  | 'mcp_registry_updated';
 
 export interface TurnStreamDeltaPayload {
   turnId: string;

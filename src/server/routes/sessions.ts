@@ -22,6 +22,7 @@ import { buildAdrProposalContent, buildSessionDigest } from '../orchestrator/dig
 import { deriveQuickTitle } from '../orchestrator/orchestrator.js';
 import { startManagedPreviewServer, type ManagedPreviewHandle } from '../orchestrator/preview-server.js';
 import { registerSessionAuditRoutes } from './sessions-audit.js';
+import { registerSessionPlanTaskRoutes } from './sessions-plan-tasks.js';
 import { registerSessionWorktreeRoutes } from './sessions-worktree.js';
 import {
   buildVisualVerifyMultimodalFeedback,
@@ -49,6 +50,7 @@ const CreateSessionSchema = z.object({
   debatePreset: DebatePresetIdSchema.optional(),
   autoVerifyCmd: z.string().optional(),
   requireVerifyBeforeConsensus: z.boolean().optional(),
+  requirePlanApproval: z.boolean().optional(),
   silentContract: z.boolean().optional(),
   maxRounds: z.number().int().min(1).max(30).optional(),
   cooldownSec: z.number().int().min(1).max(120).optional(),
@@ -112,6 +114,8 @@ export function createSessionRoutes(ctx: AppContext): Hono {
       debatePreset,
       autoVerifyCmd: (body.autoVerifyCmd || '').trim(),
       requireVerifyBeforeConsensus: body.requireVerifyBeforeConsensus ?? debatePreset === 'dev_pipeline',
+      requirePlanApproval: Boolean(body.requirePlanApproval),
+      pendingPlan: null,
       silentContract: Boolean(body.silentContract),
       maxRounds: body.maxRounds ?? 6,
       currentRound: 0,
@@ -207,6 +211,8 @@ export function createSessionRoutes(ctx: AppContext): Hono {
     if (b.debatePreset !== undefined) sess.debatePreset = b.debatePreset;
     if (b.autoVerifyCmd !== undefined) sess.autoVerifyCmd = b.autoVerifyCmd.trim();
     if (b.requireVerifyBeforeConsensus !== undefined) sess.requireVerifyBeforeConsensus = b.requireVerifyBeforeConsensus;
+    if (b.requirePlanApproval !== undefined) sess.requirePlanApproval = b.requirePlanApproval;
+    if (b.silentContract !== undefined) sess.silentContract = b.silentContract;
     if (b.participants && b.participants.length >= 1) sess.participants = b.participants.map((p) => p.toLowerCase());
     if (b.isolationMode !== undefined) sess.isolationMode = b.isolationMode;
     if (b.budgetPolicy !== undefined) {
@@ -709,6 +715,7 @@ export function createSessionRoutes(ctx: AppContext): Hono {
       visualVerifyRuns: ctx.store.listVisualVerifyRuns(sess.id, 10),
       failureSnapshots: ctx.store.listFailureSnapshots(sess.id, 10),
       stateTransitions: ctx.store.listStateTransitions(sess.id),
+      tasks: ctx.store.listSessionTasks(sess.id),
       digest: sess.digest,
       workspaceLedger: ctx.store.listLedger(ws, 12),
       pitfalls: ws ? ctx.store.listPitfallEntries(sess.worktree?.baseRepoDir || ws, 10) : [],
@@ -967,6 +974,8 @@ export function createSessionRoutes(ctx: AppContext): Hono {
 
   // v3.5–v3.7: Replay, Blast-Radius, Checkpoints, Fork & Delivery Attestation
   registerSessionAuditRoutes(app, ctx);
+  // v4.1: Plan Approval Gate, Session Task DAG & Digest-to-Ledger Distillation
+  registerSessionPlanTaskRoutes(app, ctx);
 
   return app;
 }

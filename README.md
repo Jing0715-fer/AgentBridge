@@ -56,3 +56,11 @@ npm test
 - **出站 Webhook 投递审计与死信重放**：持久化每次投递回执并提供 `GET /api/control-plane/outbound-webhooks/deliveries` 与 `POST .../deliveries/:id/replay` 一键重放。
 - **FinOps 多日趋势与异常漂移检测**：新增 `GET /api/benchmarks/cost-trends?days=14&threshold=2.0`，在 `FinOpsPanel` 可视化 14 日成本趋势柱图并保留一键 CSV 导出；`/mobile` 顶部同步呈现轻量化治理摘要条。
 - **一站式治理体检（`bridge-cli.mjs doctor`）**：单条命令校验 `.agentbridge.json` Policy-as-Code、SQLite WAL/热备完整性、Webhook 健康度与 Pareto 路由就绪度。详见 [`docs/v4.0-Governance-Guide.md`](docs/v4.0-Governance-Guide.md)。
+
+## v4.1 定时自治调度、可控规划与弹性编排
+
+- **定时任务与周期性自治引擎**：零依赖 5 段 Cron 解析器 + SQLite 执行账本（`db-schedules.ts`）+ 防重入单飞锁 + Pre-flight 三重门禁（Git HEAD 变更门控、FinOps 日预算门控、Governance Doctor 健康门控）+ 连续失败自动熔断与签名 Webhook（`schedule.completed` / `schedule.failed` / `schedule.paused`）；内置 4 套运维自治预设与 `.agentbridge.json` `schedules[]` 声明式同步，并集成 `MonitorView` 调度面板、`/mobile` 零溢出摘要胶囊、`bridge-cli.mjs cron` 与 Doctor 第 6 项 `scheduler_health`。详见 [`docs/v4.1-Scheduler-Guide.md`](docs/v4.1-Scheduler-Guide.md)。
+- **Plan 审批门禁 + 轻量级 Task DAG**：支持第 1 轮方案挂起（`awaiting_approval`）经人工批准/编辑/退回后按无文件冲突波次并行扇出子任务并汇合验证门禁。
+- **零依赖 Repo Map + SQLite FTS5 跨会话记忆**：按相关性加权注入仓库导出符号地图与 FTS5 决策账本，支持一键 Digest→Ledger 记忆蒸馏。
+- **Provider 三态熔断器 + 跨 Provider 降级链**：故障单轮透明降级接管并显式打标，支持配置降级链与手动重置熔断。
+- **MCP Server 全量分级对齐 + 外部 MCP 只读探活桥**：在严守人工确认红线前提下扩展只读/协作/提案工具，并支持注册、探活与只读桥接外部 MCP 服务器。详见 [`docs/AgentBridge-v4.1-Technical-Design.md`](docs/AgentBridge-v4.1-Technical-Design.md)。

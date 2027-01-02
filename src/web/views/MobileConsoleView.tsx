@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  CalendarClock,
   Check,
   CheckCircle2,
   GitBranch,
   GitMerge,
   Monitor,
   Moon,
+  Pause,
+  Play,
   RefreshCw,
   RotateCcw,
   Sun,
@@ -72,6 +75,14 @@ export function MobileConsoleView() {
   const [queue, setQueue] = useState<MobileDeliveryQueueEntry[]>([]);
   const [loadingQueue, setLoadingQueue] = useState(false);
   const [govSummary, setGovSummary] = useState<{ usd: number; backups: number; failedHooks: number } | null>(null);
+  const [schedList, setSchedList] = useState<
+    Array<{ id: string; name: string; enabled: boolean; jobType: string; lastStatus: string | null }>
+  >([]);
+  const [schedSummary, setSchedSummary] = useState<{ enabled: number; pausedByBreaker: number }>({
+    enabled: 0,
+    pausedByBreaker: 0,
+  });
+  const [schedExpanded, setSchedExpanded] = useState(false);
 
   const pendingWrites = useMemo(() => writes.filter((w) => w.status === 'pending' || w.status === 'failed'), [writes]);
   const recentApplied = useMemo(
@@ -82,13 +93,17 @@ export function MobileConsoleView() {
   const loadDeliveryQueue = useCallback(async () => {
     setLoadingQueue(true);
     try {
-      const [res, ca, dbh, deliv] = await Promise.all([
+      const [res, ca, dbh, deliv, sched] = await Promise.all([
         apiFetch<{ queue: MobileDeliveryQueueEntry[] }>('/api/control-plane/delivery-queue'),
         apiFetch<{ totalEstimatedUsd?: number }>('/api/benchmarks/cost-attribution').catch(() => null),
         apiFetch<{ backupCount?: number }>('/api/ops/db/health').catch(() => null),
         apiFetch<{ deliveries?: Array<{ ok: boolean; dryRun: boolean }> }>(
           '/api/control-plane/outbound-webhooks/deliveries?limit=20'
         ).catch(() => null),
+        apiFetch<{
+          schedules?: Array<{ id: string; name: string; enabled: boolean; jobType: string; lastStatus: string | null }>;
+          summary?: { enabled: number; pausedByBreaker: number };
+        }>('/api/control-plane/schedules').catch(() => null),
       ]);
       setQueue(res.queue || []);
       const failedHooks = (deliv?.deliveries || []).filter((d) => !d.ok && !d.dryRun).length;
@@ -97,6 +112,15 @@ export function MobileConsoleView() {
         backups: Number(dbh?.backupCount || 0),
         failedHooks,
       });
+      if (sched) {
+        setSchedList(sched.schedules || []);
+        if (sched.summary) {
+          setSchedSummary({
+            enabled: Number(sched.summary.enabled || 0),
+            pausedByBreaker: Number(sched.summary.pausedByBreaker || 0),
+          });
+        }
+      }
     } catch {
       // ignore transient network errors
     } finally {
@@ -272,15 +296,85 @@ export function MobileConsoleView() {
       {govSummary && (
         <div
           data-testid="mobile-governance-strip"
-          className="px-3 py-2 border-b border-line bg-surface/40 text-2xs text-fg-muted"
+          className="px-3 py-2 border-b border-line bg-surface/40 text-2xs text-fg-muted space-y-2"
         >
-          <div className="max-w-2xl mx-auto flex items-center justify-between gap-2 font-mono tabular-nums">
-            <span className="truncate">FinOps ${govSummary.usd.toFixed(4)}</span>
-            <span className="truncate">快照 {govSummary.backups}</span>
-            <span className={`truncate ${govSummary.failedHooks > 0 ? 'text-danger' : 'text-fg-muted'}`}>
+          <div className="max-w-2xl mx-auto flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums min-w-0">
+            <span className="truncate min-w-0">FinOps ${govSummary.usd.toFixed(4)}</span>
+            <span className="truncate min-w-0">快照 {govSummary.backups}</span>
+            <span className={`truncate min-w-0 ${govSummary.failedHooks > 0 ? 'text-danger' : 'text-fg-muted'}`}>
               Hook 异常 {govSummary.failedHooks}
             </span>
+            <button
+              type="button"
+              data-testid="mobile-schedules-pill"
+              onClick={() => setSchedExpanded((v) => !v)}
+              className={`chip min-w-0 max-w-full truncate cursor-pointer ${
+                schedSummary.pausedByBreaker > 0 ? 'tone-danger' : 'tone-accent'
+              }`}
+            >
+              <CalendarClock className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                活跃 {schedSummary.enabled} · 熔断 {schedSummary.pausedByBreaker}
+              </span>
+            </button>
           </div>
+          {schedExpanded && (
+            <div className="max-w-2xl mx-auto space-y-1.5 pt-1 border-t border-line">
+              {schedList.length === 0 ? (
+                <div className="text-2xs text-fg-muted text-center py-1">暂无定时任务</div>
+              ) : (
+                schedList.slice(0, 8).map((s) => (
+                  <div
+                    key={s.id}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-1.5 min-w-0"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-sans font-medium text-fg truncate">{s.name}</div>
+                      <div className="text-2xs font-mono text-fg-faint truncate">
+                        {s.jobType} · {s.lastStatus || (s.enabled ? '就绪' : '已暂停')}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await apiFetch(`/api/control-plane/schedules/${s.id}/run`, { method: 'POST', body: '{}' });
+                            pushToast({ level: 'success', message: `已触发 ${s.name}` });
+                            await loadDeliveryQueue();
+                          } catch (err) {
+                            pushToast({ level: 'error', message: err instanceof Error ? err.message : '触发失败' });
+                          }
+                        }}
+                        aria-label="立即运行"
+                        className="btn btn-secondary btn-sm h-7 px-2"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await apiFetch(`/api/control-plane/schedules/${s.id}/toggle`, {
+                              method: 'POST',
+                              body: '{}',
+                            });
+                            await loadDeliveryQueue();
+                          } catch (err) {
+                            pushToast({ level: 'error', message: err instanceof Error ? err.message : '切换失败' });
+                          }
+                        }}
+                        aria-label={s.enabled ? '暂停任务' : '恢复任务'}
+                        className="btn btn-secondary btn-sm h-7 px-2"
+                      >
+                        {s.enabled ? <Pause className="w-3 h-3 text-warning" /> : <Play className="w-3 h-3 text-success" />}
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
       )}
 

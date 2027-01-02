@@ -29,7 +29,15 @@ export class DevPipelineStrategy implements OrchestrationStrategy {
     const role = getRoleDirective(session.debatePreset, speaker);
     const stageHint =
       nextRound === 1
-        ? '【阶段 1 · 需求拆解与最小改动设计】请明确目标文件、接口契约与验收命令。'
+        ? session.requirePlanApproval
+          ? [
+              '【阶段 1 · 方案规划与 Task DAG 拆解（待人工审批）】请先不要直接写盘修改代码，而是输出简洁的设计摘要与结构化任务拆分块：',
+              '```plan-json',
+              `{"summary":"一句话方案摘要","tasks":[{"id":"t1","title":"任务标题","description":"具体改动说明","ownerAgent":"${participants[0] || speaker}","dependsOn":[],"files":["src/example.ts"]}]}`,
+              '```',
+              `可用负责 Agent: ${participants.map((p) => '@' + p).join(', ')}。无文件冲突且无依赖的子任务将自动并行派发。`,
+            ].join('\n')
+          : '【阶段 1 · 需求拆解与最小改动设计】请明确目标文件、接口契约与验收命令。'
         : nextRound < session.maxRounds
           ? '【阶段 2 · 编码落盘与补丁交付】请输出精准的 [PATCH-FILE] 或 [WRITE-FILE] 改动，若上一轮验证失败请针对报错根因修复。'
           : '【阶段 3 · 终局核验与收敛】请确认所有测试/类型检查通过并给出交付摘要，确认无误后在末尾输出 `[CONSENSUS]`。';
@@ -50,6 +58,13 @@ export class DevPipelineStrategy implements OrchestrationStrategy {
 
   onAgentReply(ctx: StrategyContext, reply: AgentReplyEvent): TurnDecision {
     const { session, quorum } = ctx;
+    // M6 Level-1 Plan Approval Gate: pause after Round 1 planning for human review
+    if (session.requirePlanApproval && session.currentRound === 1 && !session.pendingPlan) {
+      return {
+        action: 'await_plan_approval',
+        reason: '第 1 轮实施方案已生成，等待人工审批后开始执行',
+      };
+    }
     if (session.stepOnly) {
       return { action: 'pause', reason: `单步执行完成 (第 ${session.currentRound}/${session.maxRounds} 轮)` };
     }

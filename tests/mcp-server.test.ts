@@ -47,15 +47,23 @@ describe('Official MCP SDK v2 Server & --profile Security Enforcement', () => {
     await hub.close();
   });
 
-  it('enforces --profile read_only (only 5 read tools, blocks writes/sends)', async () => {
+  it('enforces --profile read_only (only 11 read tools, blocks writes/sends/merges)', async () => {
     const conn = await connectMcpClient(hub, 'read_only');
     try {
       const { tools } = await conn.client.listTools();
       const names = tools.map((t) => t.name);
-      assert.equal(names.length, 5);
+      assert.equal(names.length, 11);
       assert.ok(names.includes('bridge_get_status'));
+      assert.ok(names.includes('bridge_get_session_budget'));
+      assert.ok(names.includes('bridge_get_worktree_diff'));
+      assert.ok(names.includes('bridge_get_repo_map'));
+      assert.ok(names.includes('bridge_search_memory'));
+      assert.ok(names.includes('bridge_list_session_tasks'));
+      assert.ok(names.includes('bridge_list_control_plane_workspaces'));
       assert.ok(!names.includes('bridge_send_message'));
+      assert.ok(!names.includes('bridge_update_task_status'));
       assert.ok(!names.includes('bridge_propose_file_write'));
+      assert.ok(!names.includes('bridge_provision_worktree'));
       assert.ok(!names.includes('run_codex_task'));
 
       const blocked = await conn.client.callTool({
@@ -63,6 +71,13 @@ describe('Official MCP SDK v2 Server & --profile Security Enforcement', () => {
         arguments: { content: 'should be blocked' },
       });
       assert.equal(blocked.isError, true);
+
+      // Verify new read-only tool works live
+      const mapRes = await conn.client.callTool({
+        name: 'bridge_get_repo_map',
+        arguments: { maxChars: 1200 },
+      });
+      assert.notEqual(mapRes.isError, true);
     } finally {
       await conn.close();
     }
@@ -92,6 +107,21 @@ describe('Official MCP SDK v2 Server & --profile Security Enforcement', () => {
       assert.ok(names.includes('bridge_propose_patch'));
       assert.ok(names.includes('bridge_create_session'));
       assert.ok(names.includes('bridge_abort_turn'));
+      assert.ok(names.includes('bridge_provision_worktree'));
+      assert.ok(names.includes('bridge_preview_delivery'));
+      assert.ok(names.includes('bridge_update_task_status'));
+      assert.ok(names.includes('bridge_distill_memory'));
+      // Hard security boundary: MCP must NEVER expose irreversible merge/push/commit/pr-draft/approve tools
+      for (const forbidden of [
+        'bridge_merge_worktree',
+        'bridge_worktree_merge',
+        'bridge_git_push',
+        'bridge_deliver_commit',
+        'bridge_deliver_pr_draft',
+        'bridge_approve_plan',
+      ]) {
+        assert.ok(!names.includes(forbidden), `Forbidden tool ${forbidden} must never be exposed via MCP`);
+      }
 
       // Create session via MCP tool
       const created = await conn.client.callTool({
@@ -102,11 +132,15 @@ describe('Official MCP SDK v2 Server & --profile Security Enforcement', () => {
       const sessJson = JSON.parse((created.content as Array<{ text: string }>)[0]!.text);
       assert.equal(sessJson.title, 'MCP Created Session');
 
-      // Read MCP Resources
+      // Read MCP Resources (including v4.1 resources)
       const resList = await conn.client.listResources();
       assert.ok(resList.resources.some((r) => r.uri === 'agentbridge://workspace/ledger'));
+      assert.ok(resList.resources.some((r) => r.uri === 'agentbridge://control-plane/workspaces'));
+      assert.ok(resList.resources.some((r) => r.uri === 'agentbridge://deliveries/recent'));
       const metricsRes = await conn.client.readResource({ uri: 'agentbridge://metrics/collaboration' });
       assert.ok(metricsRes.contents[0]?.text?.includes('summary'));
+      const wsRes = await conn.client.readResource({ uri: 'agentbridge://control-plane/workspaces' });
+      assert.ok(wsRes.contents[0]?.text?.includes('workspaces'));
 
       // List & Get MCP Prompt
       const prompts = await conn.client.listPrompts();

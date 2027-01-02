@@ -1,7 +1,8 @@
 import { DEBATE_PRESETS, getDebatePreset } from '../../shared/constants.js';
-import type { Message, Session, StateTransition } from '../../shared/schemas.js';
+import type { Message, PendingPlanTask, Session, StateTransition } from '../../shared/schemas.js';
 import type { WriteService } from '../policy/write-service.js';
 import type { ProviderRegistry } from '../providers/registry.js';
+import { ProviderResilienceManager } from '../providers/resilience.js';
 import type { ActiveTurnRegistry } from '../runners/process-runner.js';
 import type { SseBroker } from '../sse/broker.js';
 import type { AgentBridgeStore } from '../storage/db.js';
@@ -42,9 +43,11 @@ export class Orchestrator {
     private readonly activeTurns: ActiveTurnRegistry,
     writes: WriteService,
     private readonly sse: SseBroker,
-    autoVerifyController?: AutoVerifyController
+    autoVerifyController?: AutoVerifyController,
+    resilience?: ProviderResilienceManager
   ) {
     this.autoVerify = autoVerifyController ?? new AutoVerifyController();
+    const resilienceMgr = resilience ?? new ProviderResilienceManager();
     this.strategies = {
       round_robin: new RoundRobinStrategy(),
       parallel_blind: new ParallelBlindStrategy(),
@@ -64,7 +67,7 @@ export class Orchestrator {
       buildSystemPrompt: (s) => this.buildSystemPromptForSession(s),
       createAndRouteMessage: (input) => this.createAndRouteMessage(input),
       onTurnFailure: (sid, agentId, err, epoch) => this.runner.onAgentTurnFailure(sid, agentId, err, epoch),
-    });
+    }, resilienceMgr);
   }
 
   private selectStrategy(sess: Session): OrchestrationStrategy {
@@ -145,6 +148,9 @@ export class Orchestrator {
   ): Session {
     const sess = this.store.getSession(sessionId);
     if (!sess) throw new Error('会话不存在');
+    if (sess.status === 'awaiting_approval') {
+      throw new Error('会话正等待人工审批第 1 轮方案，请先批准或退回方案');
+    }
     if (sess.status === 'running' || sess.status === 'waiting_agent' || sess.status === 'verifying') {
       throw new Error(`会话当前正在运行 (${sess.status})，请先暂停或停止`);
     }
@@ -225,6 +231,9 @@ export class Orchestrator {
   resumeSession(sessionId: string): Session {
     const sess = this.store.getSession(sessionId);
     if (!sess) throw new Error('会话不存在');
+    if (sess.status === 'awaiting_approval') {
+      throw new Error('会话正等待人工审批第 1 轮方案，请先批准或退回方案');
+    }
     if (sess.status === 'running' || sess.status === 'waiting_agent' || sess.status === 'verifying') {
       throw new Error('会话已在运行中');
     }
@@ -263,6 +272,17 @@ export class Orchestrator {
 
   stepSession(sessionId: string): Session {
     return this.startSession(sessionId, { stepOnly: true });
+  }
+
+  approveSessionPlan(
+    sessionId: string,
+    opts?: { summary?: string; tasks?: PendingPlanTask[]; note?: string }
+  ): Session {
+    return this.runner.approveSessionPlan(sessionId, opts);
+  }
+
+  rejectSessionPlan(sessionId: string, feedback: string): Session {
+    return this.runner.rejectSessionPlan(sessionId, feedback);
   }
 
   abortTurn(turnId: string): boolean {

@@ -1,8 +1,33 @@
-import { memo, useEffect, useMemo, useRef } from 'react';
-import { CheckCircle2, Copy, Eye, FileCode2, GitBranch, GitCommitHorizontal, GitFork } from 'lucide-react';
+import { Suspense, lazy, memo, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRightLeft, BookMarked, CheckCircle2, Copy, Eye, FileCode2, GitBranch, GitCommitHorizontal, GitFork } from 'lucide-react';
 import { PROMPT_TEMPLATES } from '@shared/constants';
 import type { Agent, Message, Session, WriteProposal } from '@shared/schemas';
+import { apiFetch } from '@web/api/client';
+import { useAppStore } from '@web/store/useAppStore';
 import { extractCodeBlocks, formatTimeShort, renderSafeMarkdown } from '@web/utils/markdown';
+
+const PlanApprovalBanner = lazy(() =>
+  import('./PlanApprovalBanner').then((m) => ({ default: m.PlanApprovalBanner }))
+);
+
+function handleDelegatedCodeCopy(e: React.MouseEvent<HTMLDivElement>, onCopy: (text: string) => void) {
+  const target = e.target as HTMLElement | null;
+  const btn = target?.closest('button[data-copy-code]') as HTMLButtonElement | null;
+  if (!btn) return;
+  const wrapper = btn.closest('.code-block');
+  const codeEl = wrapper?.querySelector('pre code');
+  const rawCode = codeEl?.textContent ?? '';
+  if (!rawCode) return;
+  e.preventDefault();
+  e.stopPropagation();
+  onCopy(rawCode);
+  btn.setAttribute('data-copied', '1');
+  btn.textContent = '已复制';
+  setTimeout(() => {
+    btn.removeAttribute('data-copied');
+    btn.textContent = '复制';
+  }, 1600);
+}
 
 const MessageCard = memo(function MessageCard({
   msg,
@@ -27,13 +52,21 @@ const MessageCard = memo(function MessageCard({
   const images = Array.isArray(msg.payload?.images)
     ? (msg.payload.images as Array<{ path?: string; url?: string; name?: string }>)
     : [];
+  const failover =
+    msg.payload?.failover && typeof msg.payload.failover === 'object'
+      ? (msg.payload.failover as { fromProvider?: string; toProvider?: string; reason?: string })
+      : null;
   const isHuman = msg.senderId === 'you';
   const isBanner = msg.sourceTransport === 'system-banner';
 
   if (isBanner) {
     return (
       <div className="my-3 rounded-xl border border-line bg-elevated/60 px-4 py-2.5 text-xs text-fg-2">
-        <div className="md-prose" dangerouslySetInnerHTML={{ __html: html }} />
+        <div
+          className="md-prose"
+          onClick={(e) => handleDelegatedCodeCopy(e, onCopy)}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
       </div>
     );
   }
@@ -85,7 +118,11 @@ const MessageCard = memo(function MessageCard({
     return (
       <article data-msg-id={msg.id} className="group my-3 flex flex-col items-end animate-[slide-up_.18s_ease-out]">
         <div className="max-w-[85%] rounded-2xl rounded-br-md border border-accent/22 bg-accent-soft px-4 py-2.5 shadow-card">
-          <div className="md-prose" dangerouslySetInnerHTML={{ __html: html }} />
+          <div
+            className="md-prose"
+            onClick={(e) => handleDelegatedCodeCopy(e, onCopy)}
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
         </div>
 
         <div className="mt-1 flex items-center gap-2 px-1 text-2xs text-fg-faint tabular-nums opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
@@ -132,10 +169,19 @@ const MessageCard = memo(function MessageCard({
 
       <div className="min-w-0 flex-1">
         <header className="flex items-center justify-between gap-2 mb-1.5">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <span className="text-ui font-semibold text-fg truncate">{agent?.name || `@${msg.senderId}`}</span>
             <span className="text-xs font-mono text-fg-faint truncate">@{msg.senderId}</span>
             {msg.roundNumber ? <span className="chip tone-neutral font-mono tabular-nums">R{msg.roundNumber}</span> : null}
+            {failover?.fromProvider && failover?.toProvider && (
+              <span
+                className="chip tone-warning font-mono"
+                title={failover.reason ? `原 Provider 故障原因: ${failover.reason}` : '跨 Provider 单轮自动降级接管'}
+              >
+                <ArrowRightLeft className="w-3 h-3 shrink-0" />
+                降级接管: {failover.fromProvider} → {failover.toProvider}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5 text-2xs text-fg-faint tabular-nums shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             {typeof msg.payload?.durationMs === 'number' && (
@@ -165,7 +211,11 @@ const MessageCard = memo(function MessageCard({
           </div>
         </header>
 
-        <div className="md-prose" dangerouslySetInnerHTML={{ __html: html }} />
+        <div
+          className="md-prose"
+          onClick={(e) => handleDelegatedCodeCopy(e, onCopy)}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
 
         {htmlBlocks.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
@@ -257,6 +307,30 @@ export function MessageTimeline({
 }: MessageTimelineProps) {
   const feedRef = useRef<HTMLDivElement | null>(null);
   const stickBottomRef = useRef(true);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const [distilling, setDistilling] = useState(false);
+
+  const distillMemory = async () => {
+    if (!session || distilling) return;
+    setDistilling(true);
+    try {
+      const res = await apiFetch<{ created: unknown[]; skippedDuplicates: number }>(
+        `/api/sessions/${session.id}/digest-to-ledger`,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      pushToast({
+        level: 'success',
+        message:
+          res.created.length > 0
+            ? `已蒸馏 ${res.created.length} 条记忆到跨会话账本`
+            : '当前会话结论已在决策账本中，无需重复沉淀',
+      });
+    } catch (err) {
+      pushToast({ level: 'error', message: err instanceof Error ? err.message : '沉淀记忆失败' });
+    } finally {
+      setDistilling(false);
+    }
+  };
 
   const handleScroll = () => {
     const el = feedRef.current;
@@ -326,6 +400,13 @@ export function MessageTimeline({
             />
           ))}
 
+          {/* M6 Plan Approval Gate Banner */}
+          {session && session.status === 'awaiting_approval' && session.pendingPlan && (
+            <Suspense fallback={null}>
+              <PlanApprovalBanner session={session} />
+            </Suspense>
+          )}
+
           {/* M2 Green-Light Delivery & M1 Worktree Banner */}
           {showDeliverBanner && session && (
             <div className="mt-5 rounded-xl border border-success/30 bg-success/[0.06] px-4 py-3 flex flex-wrap items-center justify-between gap-3 animate-[slide-up_.2s_ease-out]">
@@ -342,7 +423,16 @@ export function MessageTimeline({
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  disabled={distilling}
+                  onClick={() => void distillMemory()}
+                  className="btn btn-secondary btn-sm"
+                  title="一键将本会话共识与结论蒸馏至跨会话 FTS5 决策账本"
+                >
+                  <BookMarked className="w-3.5 h-3.5" /> {distilling ? '沉淀中...' : '沉淀记忆'}
+                </button>
                 {session.worktree?.status === 'active' && (
                   <button
                     type="button"

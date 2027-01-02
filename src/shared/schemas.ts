@@ -14,6 +14,7 @@ export const SessionStatusSchema = z.enum([
   'idle',
   'running',
   'waiting_agent',
+  'awaiting_approval',
   'verifying',
   'paused',
   'completed',
@@ -172,6 +173,22 @@ export const OpenAiCompatConfigSchema = z.object({
 });
 export type OpenAiCompatConfig = z.infer<typeof OpenAiCompatConfigSchema>;
 
+export const DEFAULT_FAILOVER_CHAINS: Record<string, string[]> = {
+  codex: ['claude-code', 'workbuddy'],
+  'claude-code': ['codex', 'workbuddy'],
+  workbuddy: ['codex', 'claude-code'],
+  'gemini-web': ['gemini-cli', 'openai-compat'],
+  'gemini-cli': ['gemini-web', 'openai-compat'],
+};
+
+export const FailoverConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  failureThreshold: z.number().int().min(1).max(10).default(2),
+  cooldownSec: z.number().int().min(10).max(1800).default(120),
+  chains: z.record(z.string(), z.array(z.string())).default(DEFAULT_FAILOVER_CHAINS),
+});
+export type FailoverConfig = z.infer<typeof FailoverConfigSchema>;
+
 export const HubConfigSchema = z.object({
   relayPaused: z.boolean().default(false),
   maxHops: z.number().int().min(1).max(20).default(8),
@@ -185,6 +202,7 @@ export const HubConfigSchema = z.object({
   geminiCli: GeminiCliConfigSchema.default({}),
   openaiCompat: OpenAiCompatConfigSchema.default({}),
   subscriptionSafe: SubscriptionSafeSchema.default({}),
+  failover: FailoverConfigSchema.default({}),
 });
 export type HubConfig = z.infer<typeof HubConfigSchema>;
 
@@ -286,6 +304,43 @@ export const SessionDigestSchema = z.object({
 });
 export type SessionDigest = z.infer<typeof SessionDigestSchema>;
 
+export const SessionTaskStatusSchema = z.enum(['pending', 'running', 'completed', 'failed', 'skipped']);
+export type SessionTaskStatus = z.infer<typeof SessionTaskStatusSchema>;
+
+export const PendingPlanTaskSchema = z.object({
+  id: z.string().min(1).max(80),
+  title: z.string().min(1).max(160),
+  description: z.string().max(1200).default(''),
+  ownerAgent: z.string().min(1).max(40),
+  dependsOn: z.array(z.string()).default([]),
+  files: z.array(z.string()).default([]),
+});
+export type PendingPlanTask = z.infer<typeof PendingPlanTaskSchema>;
+
+export const PendingPlanSchema = z.object({
+  summary: z.string().max(1600).default(''),
+  tasks: z.array(PendingPlanTaskSchema).default([]),
+  proposedBy: z.string(),
+  proposedAt: z.string(),
+  sourceMessageId: z.string().nullable().default(null),
+});
+export type PendingPlan = z.infer<typeof PendingPlanSchema>;
+
+export const SessionTaskSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  title: z.string().min(1).max(160),
+  description: z.string().max(1200).default(''),
+  ownerAgent: z.string().min(1).max(40),
+  dependsOn: z.array(z.string()).default([]),
+  files: z.array(z.string()).default([]),
+  status: SessionTaskStatusSchema.default('pending'),
+  resultSummary: z.string().default(''),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SessionTask = z.infer<typeof SessionTaskSchema>;
+
 export const BlindBatchSchema = z.object({
   id: z.string(),
   round: z.number().int().positive(),
@@ -294,6 +349,8 @@ export const BlindBatchSchema = z.object({
   failed: z.array(z.string()),
   startedAt: z.string(),
   completedAt: z.string().nullable().default(null),
+  kind: z.enum(['blind', 'task_dag']).optional(),
+  taskMap: z.record(z.string(), z.string()).optional(),
 });
 export type BlindBatch = z.infer<typeof BlindBatchSchema>;
 
@@ -423,6 +480,8 @@ export const SessionSchema = z.object({
   worktree: SessionWorktreeSchema.nullable().default(null),
   budgetPolicy: BudgetPolicySchema.default(DEFAULT_BUDGET_POLICY),
   visualVerify: VisualVerifyConfigSchema.nullable().optional(),
+  requirePlanApproval: z.boolean().optional(),
+  pendingPlan: PendingPlanSchema.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -496,10 +555,14 @@ export const WriteProposalSchema = z.object({
 });
 export type WriteProposal = z.infer<typeof WriteProposalSchema>;
 
+export const LedgerCategorySchema = z.enum(['architecture', 'pitfall', 'convention', 'decision']);
+export type LedgerCategory = z.infer<typeof LedgerCategorySchema>;
+
 export const LedgerEntrySchema = z.object({
   id: z.string(),
   title: z.string().min(1).max(120),
   summary: z.string().min(1).max(600),
+  category: LedgerCategorySchema.optional(),
   tags: z.array(z.string()).default([]),
   workspaceDir: z.string().default(''),
   workspaceKey: z.string().default('global'),
@@ -727,3 +790,48 @@ export const PitfallEntrySchema = z.object({
   updatedAt: z.string(),
 });
 export type PitfallEntry = z.infer<typeof PitfallEntrySchema>;
+
+// ==================== v4.1: PROVIDER CIRCUIT BREAKER & EXTERNAL MCP REGISTRY ====================
+
+export const CircuitStateSchema = z.enum(['closed', 'open', 'half_open']);
+export type CircuitState = z.infer<typeof CircuitStateSchema>;
+
+export const ProviderCircuitStatusSchema = z.object({
+  providerId: z.string(),
+  state: CircuitStateSchema,
+  consecutiveFailures: z.number().int().nonnegative(),
+  openedAt: z.string().nullable(),
+  nextRetryAt: z.string().nullable(),
+  lastError: z.string().nullable(),
+  totalTrips: z.number().int().nonnegative(),
+  totalFailovers: z.number().int().nonnegative(),
+});
+export type ProviderCircuitStatus = z.infer<typeof ProviderCircuitStatusSchema>;
+
+export const ExternalMcpTransportSchema = z.enum(['stdio', 'streamable_http']);
+export type ExternalMcpTransport = z.infer<typeof ExternalMcpTransportSchema>;
+
+export const ExternalMcpToolSummarySchema = z.object({
+  name: z.string(),
+  description: z.string().default(''),
+  inputSchema: z.record(z.string(), z.unknown()).optional(),
+});
+export type ExternalMcpToolSummary = z.infer<typeof ExternalMcpToolSummarySchema>;
+
+export const ExternalMcpServerSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1).max(80),
+  transport: ExternalMcpTransportSchema,
+  command: z.string().default(''),
+  args: z.array(z.string()).default([]),
+  url: z.string().default(''),
+  enabled: z.boolean().default(true),
+  readOnly: z.boolean().default(true),
+  lastStatus: z.enum(['unknown', 'online', 'error']).default('unknown'),
+  lastError: z.string().nullable().default(null),
+  cachedTools: z.array(ExternalMcpToolSummarySchema).default([]),
+  lastProbedAt: z.string().nullable().default(null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ExternalMcpServer = z.infer<typeof ExternalMcpServerSchema>;

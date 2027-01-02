@@ -5,18 +5,23 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { AppContext } from './app-context.js';
+import { SchedulerEngine } from './control-plane/scheduler-engine.js';
 import { ControlPlaneTriggerEngine } from './control-plane/trigger-engine.js';
 import { DeliveryService } from './git/delivery-service.js';
 import { WorktreeManager } from './git/worktree-manager.js';
+import { ExternalMcpRegistry } from './mcp/external-mcp-registry.js';
 import { ArenaService, WatchdogManager } from './orchestrator/arena-watchdog.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
 import { WriteService } from './policy/write-service.js';
 import { createDefaultProviderRegistry } from './providers/index.js';
+import { ProviderResilienceManager } from './providers/resilience.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createControlPlaneRoutes } from './routes/control-plane.js';
+import { createExternalMcpRoutes } from './routes/mcp-external.js';
 import { createMessageRoutes } from './routes/messages.js';
 import { createOpsRoutes } from './routes/ops.js';
 import { createProviderRoutes } from './routes/providers.js';
+import { createScheduleRoutes } from './routes/schedules.js';
 import { createSessionRoutes } from './routes/sessions.js';
 import { createWriteRoutes } from './routes/writes.js';
 import { ActiveTurnRegistry } from './runners/process-runner.js';
@@ -54,6 +59,8 @@ export interface CreateAppOptions {
   geminiEnabled?: boolean;
   geminiAutoStart?: boolean;
   startWatchdogs?: boolean;
+  startScheduler?: boolean;
+  schedulerTickMs?: number;
 }
 
 export interface AgentBridgeInstance {
@@ -78,10 +85,12 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
   const auth = new AuthService(dataDir, opts.authToken);
   const sse = new SseBroker();
   const activeTurns = new ActiveTurnRegistry();
+  const externalMcp = new ExternalMcpRegistry(store, sse);
   const { registry: providers, geminiWeb } = createDefaultProviderRegistry(store.blobs, {
     geminiUrl: opts.geminiUrl,
     geminiEnabled: opts.geminiEnabled,
     geminiAutoStart: opts.geminiAutoStart,
+    externalMcp,
   });
 
   let actualPort = port;
@@ -90,13 +99,20 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
   const writes = new WriteService(store, sse, getPublicBaseUrl);
   const worktrees = new WorktreeManager(store, sse);
   const delivery = new DeliveryService(store, sse, worktrees);
-  const orchestrator = new Orchestrator(store, providers, activeTurns, writes, sse);
+  const resilience = new ProviderResilienceManager();
+  const orchestrator = new Orchestrator(store, providers, activeTurns, writes, sse, undefined, resilience);
   const arenas = new ArenaService(store, sse, worktrees);
   const controlPlane = new ControlPlaneTriggerEngine(store, sse, orchestrator, worktrees, getPublicBaseUrl);
+  const scheduler = new SchedulerEngine(store, sse, orchestrator);
   const watchdogs = new WatchdogManager(store, sse, getPublicBaseUrl, controlPlane);
 
   if (opts.startWatchdogs !== false) {
     watchdogs.syncAll();
+  }
+  if (opts.startScheduler !== false && opts.startWatchdogs !== false) {
+    scheduler.start(opts.schedulerTickMs ?? 5_000);
+  } else if (opts.startScheduler === true) {
+    scheduler.start(opts.schedulerTickMs ?? 5_000);
   }
 
   const ctx: AppContext = {
@@ -104,6 +120,7 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
     auth,
     sse,
     providers,
+    resilience,
     geminiWeb,
     activeTurns,
     writes,
@@ -113,6 +130,8 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
     arenas,
     watchdogs,
     controlPlane,
+    scheduler,
+    externalMcp,
     publicDir,
     host,
     port,
@@ -146,6 +165,8 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
   app.route('/', createProviderRoutes(ctx));
   app.route('/', createOpsRoutes(ctx));
   app.route('/', createControlPlaneRoutes(ctx));
+  app.route('/', createScheduleRoutes(ctx));
+  app.route('/', createExternalMcpRoutes(ctx));
 
   // Static SPA asset serving (dist/public) with strict path-boundary check
   app.get('*', (c) => {
@@ -183,6 +204,7 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
   });
 
   const dispose = () => {
+    scheduler.stop();
     watchdogs.stopAll();
     orchestrator.clearAllTimers();
     activeTurns.abortAll();

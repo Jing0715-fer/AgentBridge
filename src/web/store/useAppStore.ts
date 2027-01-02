@@ -11,6 +11,7 @@ import type {
   PublicHubConfig,
   RegisteredWorkspace,
   Session,
+  SessionTask,
   TraceEvent,
   TriggerRule,
   Watchdog,
@@ -91,6 +92,7 @@ interface AppState {
   activeTurns: ActiveTurn[];
   streamBuffers: Record<string, string>;
   verifyStreamLogs: Record<string, string>;
+  sessionTasks: Record<string, SessionTask[]>;
   promptTemplates: Array<{ id: string; title: string; category: string; preset: string; prompt: string }>;
 
   toasts: ToastItem[];
@@ -195,6 +197,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeTurns: [],
   streamBuffers: {},
   verifyStreamLogs: {},
+  sessionTasks: {},
   promptTemplates: [],
 
   toasts: [],
@@ -470,6 +473,35 @@ export const useAppStore = create<AppState>((set, get) => ({
       const payload = safeParse((ev as MessageEvent).data) as { exceededReasons?: string[] } | null;
       const reason = payload?.exceededReasons?.join('；') || '会话达到预算上限已暂停';
       get().pushToast({ level: 'warn', message: `预算硬熔断：${reason}` });
+    });
+
+    es.addEventListener('plan_approval_requested', (ev) => {
+      const payload = safeParse((ev as MessageEvent).data) as { sessionId?: string } | null;
+      if (payload?.sessionId) {
+        get().pushToast({ level: 'info', message: '第 1 轮实施方案已就绪，请审批后继续执行' });
+      }
+    });
+
+    es.addEventListener('tasks_updated', (ev) => {
+      const payload = safeParse((ev as MessageEvent).data) as { sessionId?: string; tasks?: SessionTask[] } | null;
+      if (!payload?.sessionId || !Array.isArray(payload.tasks)) return;
+      set((s) => ({
+        sessionTasks: { ...s.sessionTasks, [payload.sessionId!]: payload.tasks! },
+      }));
+    });
+
+    es.addEventListener('provider_failover', (ev) => {
+      const payload = safeParse((ev as MessageEvent).data) as {
+        fromProvider?: string;
+        toProvider?: string;
+        agentId?: string;
+      } | null;
+      if (payload?.fromProvider && payload?.toProvider) {
+        get().pushToast({
+          level: 'warn',
+          message: `降级接管 (@${payload.agentId || ''}): ${payload.fromProvider} → ${payload.toProvider}`,
+        });
+      }
     });
 
     es.addEventListener('delivery_updated', (ev) => {

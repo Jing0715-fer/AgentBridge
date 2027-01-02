@@ -9,7 +9,9 @@ import {
   SESSION_MODE_PRESETS,
 } from '../../shared/constants.js';
 import {
+  FailoverConfigSchema,
   HexColorSchema,
+  LedgerCategorySchema,
   PermissionTierSchema,
   type Channel,
   type LedgerEntry,
@@ -45,6 +47,7 @@ const CreateWatchdogSchema = z.object({
 const CreateLedgerSchema = z.object({
   title: z.string().min(1).max(120),
   summary: z.string().min(1).max(600),
+  category: LedgerCategorySchema.optional(),
   tags: z.array(z.string()).max(8).optional(),
   workspaceDir: z.string().optional(),
   sessionId: z.string().nullable().optional(),
@@ -224,6 +227,7 @@ export function createOpsRoutes(ctx: AppContext): Hono {
         dbFileBytes: ctx.store.getDbFileSizeBytes(),
       },
       agents,
+      circuits: ctx.resilience.listAllStatuses(ctx.providers.list().map((p) => p.id)),
       recentBehaviors: ctx.store.listBehaviors(120),
     });
   });
@@ -323,7 +327,7 @@ export function createOpsRoutes(ctx: AppContext): Hono {
     return ok ? c.json({ deleted: id }) : c.json({ error: 'Watchdog not found' }, 404);
   });
 
-  // Decision Ledger
+  // Decision Ledger (search registered in ops-benchmarks.ts)
   app.get('/api/ledger', (c) => {
     const ws = c.req.query('workspaceDir') || undefined;
     return c.json({ ledger: ctx.store.listLedger(ws, 100) });
@@ -338,6 +342,7 @@ export function createOpsRoutes(ctx: AppContext): Hono {
       id: uid('ldg'),
       title: parsed.data.title.trim(),
       summary: parsed.data.summary.trim(),
+      category: parsed.data.category ?? 'decision',
       tags: parsed.data.tags || [],
       workspaceDir: ws,
       workspaceKey: normalizeWorkspaceKey(ws),
@@ -475,6 +480,21 @@ export function createOpsRoutes(ctx: AppContext): Hono {
       }
       if (body.subscriptionSafe && typeof body.subscriptionSafe === 'object') {
         cfg.subscriptionSafe = { ...cfg.subscriptionSafe, ...body.subscriptionSafe };
+      }
+      if (body.failover && typeof body.failover === 'object') {
+        const mergedChains: Record<string, string[]> = { ...cfg.failover.chains };
+        if (body.failover.chains && typeof body.failover.chains === 'object') {
+          for (const [k, v] of Object.entries(body.failover.chains as Record<string, unknown>)) {
+            if (Array.isArray(v)) {
+              mergedChains[k] = v.map((x) => String(x || '').trim()).filter(Boolean);
+            }
+          }
+        }
+        cfg.failover = FailoverConfigSchema.parse({
+          ...cfg.failover,
+          ...body.failover,
+          chains: mergedChains,
+        });
       }
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);

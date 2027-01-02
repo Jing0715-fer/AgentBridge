@@ -8,7 +8,10 @@ export type OutboundEventType =
   | 'blast_radius.blocked'
   | 'budget.exceeded'
   | 'delivery.merged'
-  | 'session.completed';
+  | 'session.completed'
+  | 'schedule.completed'
+  | 'schedule.failed'
+  | 'schedule.paused';
 
 export interface OutboundWebhookSubscription {
   id: string;
@@ -43,6 +46,9 @@ const VALID_EVENTS: OutboundEventType[] = [
   'budget.exceeded',
   'delivery.merged',
   'session.completed',
+  'schedule.completed',
+  'schedule.failed',
+  'schedule.paused',
 ];
 
 const MAX_STORED_DELIVERIES = 200;

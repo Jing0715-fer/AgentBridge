@@ -35,9 +35,25 @@ export function createProviderRoutes(ctx: AppContext): Hono {
         displayName: p.displayName,
         capabilities: p.capabilities,
         models: await p.listModels(cfg, cfg.writePolicy.defaultWorkspace).catch(() => []),
+        circuit: ctx.resilience.getStatus(p.id),
       }))
     );
-    return c.json({ providers: list });
+    return c.json({ providers: list, failover: cfg.failover });
+  });
+
+  app.post('/api/providers/:id/reset-circuit', (c) => {
+    const providerId = c.req.param('id');
+    const status = ctx.resilience.resetCircuit(providerId);
+    const tr = ctx.store.addTrace({
+      level: 'info',
+      sessionId: null,
+      messageId: null,
+      senderId: 'circuit-breaker',
+      targetId: providerId,
+      summary: `已人工重置 Provider ${providerId} 熔断器状态 → CLOSED`,
+    });
+    ctx.sse.broadcast('trace', tr);
+    return c.json({ ok: true, circuit: status });
   });
 
   app.get('/api/providers/:id/health', async (c) => {

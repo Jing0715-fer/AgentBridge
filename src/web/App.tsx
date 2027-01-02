@@ -136,7 +136,7 @@ export function App() {
               className="w-6 h-6 rounded-md ring-1 ring-inset ring-white/10 shrink-0"
             />
             <span className="text-sm font-semibold tracking-tight text-fg">AgentBridge</span>
-            <span className="chip tone-neutral font-mono">v3.1</span>
+            <span className="chip tone-neutral font-mono">v4.1</span>
           </div>
           {config && (
             <span

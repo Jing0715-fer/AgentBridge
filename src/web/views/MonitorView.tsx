@@ -9,6 +9,7 @@ import {
   type OutboundDeliveryItem,
   type OutboundWebhookItem,
 } from '@web/components/OpsGovernancePanel';
+import { SchedulesPanel } from '@web/components/SchedulesPanel';
 import { formatBytes, formatTimeShort } from '@web/utils/markdown';
 
 export function MonitorView() {
@@ -404,8 +405,9 @@ export function MonitorView() {
               </div>
             </div>
 
-            {/* v4.0 Modularized FinOps & Ops Governance Panels */}
+            {/* v4.0–v4.1 Modularized FinOps, Ops Governance & Autonomous Scheduler Panels */}
             <FinOpsPanel costAttr={costAttr} costTrends={costTrends} />
+            <SchedulesPanel />
             <OpsGovernancePanel
               dbHealth={dbHealth}
               webhooks={webhooks}

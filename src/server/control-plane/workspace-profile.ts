@@ -11,6 +11,29 @@ export const RepoBlastRadiusConfigSchema = z.object({
   blockTestTampering: z.boolean().optional(),
 });
 
+export const RepoScheduleItemSchema = z.object({
+  id: z.string().min(1).max(64).regex(/^[a-zA-Z0-9._-]+$/, 'Schedule id 仅允许字母数字与 . _ -'),
+  name: z.string().min(1).max(100),
+  jobType: z.enum([
+    'ops.backup_verify',
+    'ops.db_vacuum',
+    'ops.webhook_replay_failed',
+    'ops.doctor_digest',
+    'session.run',
+  ]),
+  cron: z.string().max(80).optional(),
+  intervalMs: z.number().int().min(1_000).max(30 * 86_400_000).optional(),
+  timezone: z.string().max(64).default('local'),
+  enabled: z.boolean().default(true),
+  misfirePolicy: z.enum(['skip', 'run_once']).default('skip'),
+  onlyWhenRepoChanged: z.boolean().default(false),
+  maxDailyUsd: z.number().positive().max(10_000).optional(),
+  requireDoctorOk: z.boolean().default(false),
+  maxConsecutiveFailures: z.number().int().min(1).max(20).default(3),
+  payload: z.record(z.string(), z.unknown()).default({}),
+});
+export type RepoScheduleItem = z.infer<typeof RepoScheduleItemSchema>;
+
 export const RepoAgentBridgeConfigSchema = z.object({
   name: z.string().min(1).max(80).optional(),
   tags: z.array(z.string().min(1).max(40)).max(12).default([]),
@@ -22,6 +45,7 @@ export const RepoAgentBridgeConfigSchema = z.object({
   maxFilesChanged: z.number().int().min(1).max(200).optional(),
   blastRadius: RepoBlastRadiusConfigSchema.optional(),
   budgetPolicy: BudgetPolicySchema.partial().optional(),
+  schedules: z.array(RepoScheduleItemSchema).max(30).default([]),
 });
 
 export type RepoAgentBridgeConfig = z.infer<typeof RepoAgentBridgeConfigSchema>;

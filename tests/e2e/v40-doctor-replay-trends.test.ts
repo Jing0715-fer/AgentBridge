@@ -207,7 +207,7 @@ describe('v4.0 Backup Verify, Webhook Replay, FinOps Trends, Governance Doctor &
     );
     const cliDoc = JSON.parse(stdout) as { ok: boolean; checks: unknown[] };
     assert.equal(cliDoc.ok, true);
-    assert.equal(cliDoc.checks.length, 5);
+    assert.ok(cliDoc.checks.length >= 6);
 
     // Verify modularized sessions-worktree route is wired
     const diffRes = await api(`/api/sessions/${sessionId}/worktree/diff`);

@@ -3,6 +3,10 @@ import { buildAgentContextPack, formatContextTraceStats } from '../context/conte
 import { parseStructuredWriteBlocks } from '../policy/patch-engine.js';
 import type { WriteService } from '../policy/write-service.js';
 import type { ProviderRegistry } from '../providers/registry.js';
+import {
+  isFailoverEligibleResult,
+  ProviderResilienceManager,
+} from '../providers/resilience.js';
 import type { ActiveTurnRegistry } from '../runners/process-runner.js';
 import { resolveSafeWorkingDir } from '../security/policy.js';
 import { safeWebhookPost } from '../security/ssrf.js';
@@ -33,14 +37,19 @@ export interface DispatcherCallbacks {
 }
 
 export class DeliveryDispatcher {
+  private readonly resilience: ProviderResilienceManager;
+
   constructor(
     private readonly store: AgentBridgeStore,
     private readonly providers: ProviderRegistry,
     private readonly activeTurns: ActiveTurnRegistry,
     private readonly writes: WriteService,
     private readonly sse: SseBroker,
-    private readonly callbacks: DispatcherCallbacks
-  ) {}
+    private readonly callbacks: DispatcherCallbacks,
+    resilience?: ProviderResilienceManager
+  ) {
+    this.resilience = resilience ?? new ProviderResilienceManager();
+  }
 
   async routeMessage(msg: Message, expectedEpoch?: number): Promise<void> {
     const config = this.store.getConfig();
@@ -223,51 +232,165 @@ export class DeliveryDispatcher {
       }
 
       try {
-        const res = await provider.runTurn({
-          prompt: finalPrompt,
-          fallbackFullPrompt: composePrompt(fullPack.contextText),
-          cwd,
-          config,
-          permissionTier: config.writePolicy.mode,
-          model: agentId === 'gemini' ? sess?.geminiModel || config.geminiModel : undefined,
-          conversationId: existingThreadId,
-          signal: controller.signal,
-          sessionMeta: sess
-            ? {
-                sessionId: sess.id,
-                title: sess.title,
-                goal: sess.goal,
-                channelName: sess.channelId,
-                senderId: msg.senderId,
-                rules: this.callbacks.buildSystemPrompt(sess),
-                geminiMode: sess.geminiMode,
-                geminiConversationUrl: sess.geminiConversationUrl,
-                files: Array.isArray(msg.payload?.files) ? (msg.payload.files as string[]) : undefined,
-              }
-            : undefined,
-          onStream: (ev) => {
-            del.status = 'streaming';
-            this.activeTurns.appendPreview(turnId, ev.type === 'delta' ? ev.text : '', ev.type !== 'delta' ? ev.text : undefined);
-            this.sse.broadcast('turn_stream_delta', {
-              turnId,
-              sessionId: sess?.id ?? null,
-              agentId,
-              providerId,
-              chunk: ev.text,
-              stream: ev.stream || 'delta',
+        // M8: Circuit Breaker pre-check + single-turn transparent failover chain
+        let activeProviderId = providerId;
+        let activeProvider = provider;
+        let failoverInfo: { fromProvider: string; toProvider: string; reason: string; at: string } | null = null;
+
+        if (this.resilience.isCircuitOpen(providerId)) {
+          const fallbackId = this.resilience.pickFallbackProvider(providerId, config, this.providers);
+          const fallbackProvider = fallbackId ? this.providers.get(fallbackId) : null;
+          if (fallbackId && fallbackProvider) {
+            const circuitState = this.resilience.getStatus(providerId);
+            failoverInfo = {
+              fromProvider: providerId,
+              toProvider: fallbackId,
+              reason: `熔断器打开 (${circuitState.lastError || 'consecutive_failures'})`,
               at: nowIso(),
+            };
+            activeProviderId = fallbackId;
+            activeProvider = fallbackProvider;
+            this.resilience.recordFailover(providerId);
+            del.transport = `${providerId}->${fallbackId}`;
+            this.store.upsertDelivery(del);
+            this.sse.broadcast('provider_failover', {
+              sessionId: sess?.id ?? null,
+              messageId: msg.id,
+              agentId,
+              ...failoverInfo,
             });
-          },
-        });
+            const trFo = this.store.addTrace({
+              level: 'warn',
+              sessionId: msg.sessionId,
+              messageId: msg.id,
+              senderId: msg.senderId,
+              targetId: agentId,
+              summary: `Provider 熔断器打开，单轮降级接管：${providerId} → ${fallbackId}`,
+            });
+            this.sse.broadcast('trace', trFo);
+          }
+        }
+
+        const invokeProvider = (targetProv: typeof provider, targetId: string, useFullContext: boolean) =>
+          targetProv.runTurn({
+            prompt: useFullContext ? composePrompt(fullPack.contextText) : finalPrompt,
+            fallbackFullPrompt: composePrompt(fullPack.contextText),
+            cwd,
+            config,
+            permissionTier: config.writePolicy.mode,
+            model:
+              targetId === 'gemini-web' && agentId === 'gemini' ? sess?.geminiModel || config.geminiModel : undefined,
+            conversationId: targetId === providerId ? existingThreadId : null,
+            signal: controller.signal,
+            sessionMeta: sess
+              ? {
+                  sessionId: sess.id,
+                  title: sess.title,
+                  goal: sess.goal,
+                  channelName: sess.channelId,
+                  senderId: msg.senderId,
+                  rules: this.callbacks.buildSystemPrompt(sess),
+                  geminiMode: sess.geminiMode,
+                  geminiConversationUrl: sess.geminiConversationUrl,
+                  files: Array.isArray(msg.payload?.files) ? (msg.payload.files as string[]) : undefined,
+                }
+              : undefined,
+            onStream: (ev) => {
+              del.status = 'streaming';
+              this.activeTurns.appendPreview(
+                turnId,
+                ev.type === 'delta' ? ev.text : '',
+                ev.type !== 'delta' ? ev.text : undefined
+              );
+              this.sse.broadcast('turn_stream_delta', {
+                turnId,
+                sessionId: sess?.id ?? null,
+                agentId,
+                providerId: targetId,
+                chunk: ev.text,
+                stream: ev.stream || 'delta',
+                at: nowIso(),
+              });
+            },
+          });
+
+        let res = await invokeProvider(activeProvider, activeProviderId, Boolean(failoverInfo));
+
+        if (res.ok) {
+          this.resilience.recordSuccess(activeProviderId);
+        } else if (isFailoverEligibleResult(res)) {
+          const { tripped } = this.resilience.recordFailure(
+            activeProviderId,
+            res.error || `exit_${res.exitCode}`,
+            config.failover
+          );
+          if (tripped) {
+            const trTrip = this.store.addTrace({
+              level: 'warn',
+              sessionId: msg.sessionId,
+              messageId: msg.id,
+              senderId: 'circuit-breaker',
+              targetId: activeProviderId,
+              summary: `Provider ${activeProviderId} 触发熔断器 OPEN（冷却 ${config.failover.cooldownSec}s）：${res.error || 'transient_error'}`,
+            });
+            this.sse.broadcast('trace', trTrip);
+          }
+
+          // Attempt transparent single-turn failover once if we haven't already failed over
+          if (!failoverInfo) {
+            const fallbackId = this.resilience.pickFallbackProvider(providerId, config, this.providers);
+            const fallbackProvider = fallbackId ? this.providers.get(fallbackId) : null;
+            if (fallbackId && fallbackProvider) {
+              const primaryError = res.error || `exit_${res.exitCode}`;
+              failoverInfo = {
+                fromProvider: providerId,
+                toProvider: fallbackId,
+                reason: primaryError,
+                at: nowIso(),
+              };
+              activeProviderId = fallbackId;
+              activeProvider = fallbackProvider;
+              this.resilience.recordFailover(providerId);
+              del.transport = `${providerId}->${fallbackId}`;
+              this.store.upsertDelivery(del);
+              this.sse.broadcast('provider_failover', {
+                sessionId: sess?.id ?? null,
+                messageId: msg.id,
+                agentId,
+                ...failoverInfo,
+              });
+              const trFo = this.store.addTrace({
+                level: 'warn',
+                sessionId: msg.sessionId,
+                messageId: msg.id,
+                senderId: msg.senderId,
+                targetId: agentId,
+                summary: `${provider.displayName} 故障 (${primaryError.slice(0, 80)})，单轮降级接管 → ${fallbackProvider.displayName}`,
+              });
+              this.sse.broadcast('trace', trFo);
+
+              res = await invokeProvider(activeProvider, activeProviderId, true);
+              if (res.ok) {
+                this.resilience.recordSuccess(activeProviderId);
+              } else if (isFailoverEligibleResult(res)) {
+                this.resilience.recordFailure(
+                  activeProviderId,
+                  res.error || `exit_${res.exitCode}`,
+                  config.failover
+                );
+              }
+            }
+          }
+        }
 
         const replyMsgId = res.ok ? uid('msg') : null;
 
-        // Record structured v3.1 turn telemetry + v3.0 compat telemetry_events
+        // Record structured v3.1+ turn telemetry under the actual executed providerId
         recordTurnTelemetry(this.store, {
           sessionId: sess?.id ?? null,
           messageId: replyMsgId,
           agentId,
-          providerId,
+          providerId: activeProviderId,
           model: res.model || '',
           debatePreset: sess?.debatePreset || 'balanced',
           ok: res.ok,
@@ -285,7 +408,13 @@ export class DeliveryDispatcher {
         const latestAgent = this.store.getAgent(agentId);
         if (latestAgent) {
           latestAgent.status = 'online';
-          latestAgent.lastAction = res.ok ? `${providerId}_replied` : res.aborted ? 'aborted' : `${providerId}_error`;
+          latestAgent.lastAction = res.ok
+            ? failoverInfo
+              ? `${activeProviderId}_failover_replied`
+              : `${activeProviderId}_replied`
+            : res.aborted
+              ? 'aborted'
+              : `${activeProviderId}_error`;
           latestAgent.lastSeen = nowIso();
           this.store.upsertAgent(latestAgent);
           this.sse.broadcast('agent_updated', { ...latestAgent, authToken: undefined, hasAuthToken: latestAgent.hasAuthToken });
@@ -304,7 +433,7 @@ export class DeliveryDispatcher {
             messageId: msg.id,
             senderId: msg.senderId,
             targetId: agentId,
-            summary: `${provider.displayName} ${res.aborted ? '已中止' : '执行失败'} (${res.durationMs}ms): ${res.error || 'unknown'}`,
+            summary: `${activeProvider.displayName} ${res.aborted ? '已中止' : '执行失败'} (${res.durationMs}ms): ${res.error || 'unknown'}`,
           });
           this.sse.broadcast('trace', trErr);
           if (!res.aborted) {
@@ -318,9 +447,9 @@ export class DeliveryDispatcher {
 
         const latestSess = msg.sessionId ? this.store.getSession(msg.sessionId) : null;
         if (latestSess) {
-          if (res.conversationId) latestSess.providerThreads[agentId] = res.conversationId;
-          if (res.conversationUrl) latestSess.geminiConversationUrl = res.conversationUrl;
-          if (agentId === 'gemini' && !latestSess.geminiPromptInjectedAt) {
+          if (res.conversationId && !failoverInfo) latestSess.providerThreads[agentId] = res.conversationId;
+          if (res.conversationUrl && !failoverInfo) latestSess.geminiConversationUrl = res.conversationUrl;
+          if (agentId === 'gemini' && !failoverInfo && !latestSess.geminiPromptInjectedAt) {
             latestSess.geminiPromptInjectedAt = nowIso();
           }
           if (latestSess.autoTitle) {
@@ -377,12 +506,14 @@ export class DeliveryDispatcher {
           threadId: msg.threadId,
           hopCount: msg.hopCount + 1,
           roundNumber: msg.roundNumber,
-          sourceTransport: res.transport,
+          sourceTransport: failoverInfo ? `${res.transport}:failover` : res.transport,
           payload: {
             protocol: `${res.transport}/v3`,
             durationMs: res.durationMs,
             model: res.model,
             cwd: res.cwd,
+            executedProviderId: activeProviderId,
+            failover: failoverInfo,
             images: res.images || [],
             contextStats: ctxPack.stats,
             writeProposalIds: createdWriteIds,
@@ -407,7 +538,7 @@ export class DeliveryDispatcher {
           messageId: replyMsg.id,
           senderId: agentId,
           targetId: null,
-          summary: `${provider.displayName} 回复完成 (${res.durationMs}ms${createdWriteIds.length ? `, writes=${createdWriteIds.length}` : ''})`,
+          summary: `${activeProvider.displayName}${failoverInfo ? ` [降级接管自 ${failoverInfo.fromProvider}]` : ''} 回复完成 (${res.durationMs}ms${createdWriteIds.length ? `, writes=${createdWriteIds.length}` : ''})`,
         });
         this.sse.broadcast('trace', trOk);
       } finally {

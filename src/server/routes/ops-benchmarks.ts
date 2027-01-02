@@ -1,6 +1,10 @@
+import fs from 'node:fs';
 import type { Hono } from 'hono';
+import { LedgerCategorySchema, type LedgerCategory } from '../../shared/schemas.js';
 import type { AppContext } from '../app-context.js';
+import { buildWorkspaceRepoMap } from '../context/repo-map.js';
 import { runGovernanceDoctor } from '../control-plane/doctor.js';
+import { resolveSafeWorkingDir } from '../security/policy.js';
 import {
   createHotBackup,
   getDatabaseHealth,
@@ -128,10 +132,39 @@ export function registerOpsBenchmarkRoutes(app: Hono, ctx: AppContext): void {
     }
   });
 
-  // v4.0: Governance Doctor (Policy-as-Code + SQLite WAL/Backup + Webhooks + Pareto)
+  // v4.0/v4.1: Governance Doctor (Policy-as-Code + SQLite WAL/Backup + Webhooks + Pareto + Scheduler)
   app.get('/api/ops/doctor', (c) => {
     const repoDir = c.req.query('repoDir') || undefined;
     const report = runGovernanceDoctor(ctx.store, { repoDir });
     return c.json(report, report.ok ? 200 : 422);
+  });
+
+  // v4.1: SQLite FTS5 Cross-Session Decision Ledger Search
+  app.get('/api/ledger/search', (c) => {
+    const q = (c.req.query('q') || '').trim();
+    const ws = (c.req.query('workspaceDir') || '').trim() || undefined;
+    const rawCat = (c.req.query('category') || '').trim();
+    const catParsed = rawCat ? LedgerCategorySchema.safeParse(rawCat) : null;
+    const category: LedgerCategory | undefined = catParsed?.success ? catParsed.data : undefined;
+    const limit = Math.min(50, Math.max(1, Number(c.req.query('limit') || 10)));
+    const results = ctx.store.searchLedger({ query: q, workspaceDir: ws, category, limit });
+    return c.json({ query: q, count: results.length, ledger: results });
+  });
+
+  // v4.1: Zero-Dependency Repo Map (bounded directory tree + exported symbols, 30s cached)
+  app.get('/api/workspace/repo-map', (c) => {
+    const rawDir = (c.req.query('workspaceDir') || c.req.query('dir') || '').trim();
+    const query = (c.req.query('query') || c.req.query('q') || '').trim();
+    const maxChars = Number(c.req.query('maxChars') || 1800);
+    const forceRefresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true';
+    try {
+      const safeDir = resolveSafeWorkingDir(ctx.store.getConfig(), rawDir || null);
+      if (!fs.existsSync(safeDir) || !fs.statSync(safeDir).isDirectory()) {
+        return c.json({ error: '目录不存在' }, 404);
+      }
+      return c.json(buildWorkspaceRepoMap(safeDir, { query, maxChars, forceRefresh }));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 403);
+    }
   });
 }

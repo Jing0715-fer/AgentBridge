@@ -3,7 +3,7 @@ import type { Session } from '../../../shared/schemas.js';
 export type StrategyId = 'round_robin' | 'parallel_blind' | 'dynamic_router' | 'dev_pipeline';
 
 export interface TurnDecision {
-  action: 'dispatch_single' | 'dispatch_parallel' | 'verify_gate' | 'finalize' | 'pause';
+  action: 'dispatch_single' | 'dispatch_parallel' | 'await_plan_approval' | 'verify_gate' | 'finalize' | 'pause';
   speakers?: string[];
   promptBySpeaker?: Record<string, string>;
   nextForcedSpeaker?: string;

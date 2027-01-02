@@ -1,6 +1,11 @@
-import { useEffect, useState } from 'react';
-import { Bell, Cpu, Save, Shield, X } from 'lucide-react';
-import type { PermissionTier } from '@shared/schemas';
+import { useCallback, useEffect, useState } from 'react';
+import { Bell, Cpu, Play, Plug, Plus, RefreshCw, Save, Shield, Trash2, X } from 'lucide-react';
+import {
+  DEFAULT_FAILOVER_CHAINS,
+  type ExternalMcpServer,
+  type ExternalMcpTransport,
+  type PermissionTier,
+} from '@shared/schemas';
 import { apiFetch } from '@web/api/client';
 import { useAppStore } from '@web/store/useAppStore';
 
@@ -10,7 +15,7 @@ export function SettingsModal() {
   const config = useAppStore((s) => s.config);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [tab, setTab] = useState<'policy' | 'providers' | 'guardrails'>('policy');
+  const [tab, setTab] = useState<'policy' | 'providers' | 'mcp' | 'guardrails'>('policy');
   const [mode, setMode] = useState<PermissionTier>('approval_required');
   const [defaultWs, setDefaultWs] = useState('');
   const [allowedDirsText, setAllowedDirsText] = useState('');
@@ -29,6 +34,23 @@ export function SettingsModal() {
   const [oaiEnabled, setOaiEnabled] = useState(false);
   const [oaiBaseUrl, setOaiBaseUrl] = useState('');
   const [oaiModel, setOaiModel] = useState('');
+
+  // M8 Failover & Circuit Breaker
+  const [failoverEnabled, setFailoverEnabled] = useState(true);
+  const [failoverThreshold, setFailoverThreshold] = useState(2);
+  const [failoverCooldownSec, setFailoverCooldownSec] = useState(120);
+  const [failoverChains, setFailoverChains] = useState<Record<string, string>>({});
+
+  // M9 External MCP Servers
+  const [extServers, setExtServers] = useState<ExternalMcpServer[]>([]);
+  const [mcpName, setMcpName] = useState('');
+  const [mcpTransport, setMcpTransport] = useState<ExternalMcpTransport>('stdio');
+  const [mcpCommand, setMcpCommand] = useState('');
+  const [mcpArgsText, setMcpArgsText] = useState('');
+  const [mcpUrl, setMcpUrl] = useState('');
+  const [mcpReadOnly, setMcpReadOnly] = useState(true);
+  const [probingId, setProbingId] = useState<string | null>(null);
+  const [toolCallOut, setToolCallOut] = useState<{ serverId: string; toolName: string; text: string } | null>(null);
 
   // Guardrails & Webhook
   const [safeEnabled, setSafeEnabled] = useState(true);
@@ -56,12 +78,35 @@ export function SettingsModal() {
     setOaiEnabled(config.openaiCompat.enabled);
     setOaiBaseUrl(config.openaiCompat.baseUrl);
     setOaiModel(config.openaiCompat.model);
+    const fo = config.failover;
+    setFailoverEnabled(fo?.enabled !== false);
+    setFailoverThreshold(fo?.failureThreshold ?? 2);
+    setFailoverCooldownSec(fo?.cooldownSec ?? 120);
+    const chainsObj = fo?.chains ?? DEFAULT_FAILOVER_CHAINS;
+    const textChains: Record<string, string> = {};
+    for (const k of Object.keys(DEFAULT_FAILOVER_CHAINS)) {
+      textChains[k] = (chainsObj[k] || DEFAULT_FAILOVER_CHAINS[k] || []).join(', ');
+    }
+    setFailoverChains(textChains);
     setSafeEnabled(config.subscriptionSafe.enabled);
     setMinCooldown(config.subscriptionSafe.minCooldownSec);
     setMaxPerHour(config.subscriptionSafe.maxMessagesPerHour);
     setBlockPush(config.subscriptionSafe.blockUnattendedPush);
     setWebhookInput('');
   }, [open, config]);
+
+  const loadExternalMcp = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ servers: ExternalMcpServer[] }>('/api/mcp/external');
+      setExtServers(res.servers || []);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (open && tab === 'mcp') {
+      void loadExternalMcp();
+    }
+  }, [open, tab, loadExternalMcp]);
 
   useEffect(() => {
     if (!open) return;
@@ -97,6 +142,20 @@ export function SettingsModal() {
           codex: { transport: cxTransport, model: cxModel.trim(), effort: cxEffort },
           claudeCode: { enabled: claudeEnabled, model: claudeModel.trim() },
           openaiCompat: { enabled: oaiEnabled, baseUrl: oaiBaseUrl.trim(), model: oaiModel.trim() },
+          failover: {
+            enabled: failoverEnabled,
+            failureThreshold: Math.max(1, Math.min(10, failoverThreshold)),
+            cooldownSec: Math.max(10, Math.min(1800, failoverCooldownSec)),
+            chains: Object.fromEntries(
+              Object.entries(failoverChains).map(([k, v]) => [
+                k,
+                v
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              ])
+            ),
+          },
           subscriptionSafe: {
             enabled: safeEnabled,
             minCooldownSec: minCooldown,
@@ -155,11 +214,12 @@ export function SettingsModal() {
 
         {/* Segmented Control Tabs */}
         <div className="px-5 py-2.5 border-b border-line shrink-0">
-          <div className="grid grid-cols-3 gap-1 rounded-lg bg-elevated p-1" role="tablist">
+          <div className="grid grid-cols-4 gap-1 rounded-lg bg-elevated p-1" role="tablist">
             {[
-              { id: 'policy', label: '权限与工作区', icon: <Shield className="w-3.5 h-3.5" /> },
-              { id: 'providers', label: 'Provider 模型', icon: <Cpu className="w-3.5 h-3.5" /> },
-              { id: 'guardrails', label: '防封限流与通知', icon: <Bell className="w-3.5 h-3.5" /> },
+              { id: 'policy', label: '权限工作区', icon: <Shield className="w-3.5 h-3.5" /> },
+              { id: 'providers', label: '模型与降级', icon: <Cpu className="w-3.5 h-3.5" /> },
+              { id: 'mcp', label: '外部 MCP', icon: <Plug className="w-3.5 h-3.5" /> },
+              { id: 'guardrails', label: '限流与通知', icon: <Bell className="w-3.5 h-3.5" /> },
             ].map((t) => (
               <button
                 key={t.id}
@@ -361,6 +421,273 @@ export function SettingsModal() {
                   />
                 </div>
               </div>
+
+              {/* M8 Provider Circuit Breaker & Cross-Provider Failover Chain */}
+              <div className="card p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-ui font-semibold text-fg">Provider 熔断器与跨 Provider 降级链</div>
+                    <div className="text-xs text-fg-muted">
+                      遇 429 / 超时 / 熔断时自动切下一健康 Provider 完成本轮，并在消息上显式打标降级接管
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-1.5 text-xs text-fg-2 cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={failoverEnabled}
+                      onChange={(e) => setFailoverEnabled(e.target.checked)}
+                      className="rounded accent-[var(--accent)]"
+                    />
+                    <span>启用降级</span>
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="space-y-1">
+                    <span className="text-xs text-fg-muted">连续故障熔断阈值 (次)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={failoverThreshold}
+                      onChange={(e) => setFailoverThreshold(Number(e.target.value) || 2)}
+                      className="input font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs text-fg-muted">熔断冷却时长 (秒)</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={1800}
+                      value={failoverCooldownSec}
+                      onChange={(e) => setFailoverCooldownSec(Number(e.target.value) || 120)}
+                      className="input font-mono tabular-nums"
+                    />
+                  </label>
+                </div>
+                <div className="space-y-2 pt-1">
+                  {Object.keys(DEFAULT_FAILOVER_CHAINS).map((primary) => (
+                    <div key={primary} className="grid grid-cols-[120px_1fr] items-center gap-2">
+                      <span className="text-xs font-mono text-fg-2 truncate">{primary} →</span>
+                      <input
+                        value={failoverChains[primary] ?? ''}
+                        onChange={(e) =>
+                          setFailoverChains((prev) => ({ ...prev, [primary]: e.target.value }))
+                        }
+                        placeholder="逗号分隔备选 providerId（如 claude-code, workbuddy）"
+                        className="input h-7 text-xs font-mono"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'mcp' && (
+            <div className="space-y-3.5">
+              <div className="card p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-ui font-semibold text-fg">注册外部 MCP Server（探活与只读桥）</div>
+                    <div className="text-xs text-fg-muted">
+                      支持 stdio 或 Streamable HTTP，默认启用只读护栏，可供工作台探活及 OpenAI-Compat 本地模型桥接调用
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    value={mcpName}
+                    onChange={(e) => setMcpName(e.target.value)}
+                    placeholder="服务名称（如 Local Docs MCP）"
+                    className="input text-xs"
+                  />
+                  <select
+                    value={mcpTransport}
+                    onChange={(e) => setMcpTransport(e.target.value as ExternalMcpTransport)}
+                    className="select w-full"
+                  >
+                    <option value="stdio">stdio（本地子进程）</option>
+                    <option value="streamable_http">streamable_http（远程/本机 HTTP）</option>
+                  </select>
+                </div>
+                {mcpTransport === 'stdio' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      value={mcpCommand}
+                      onChange={(e) => setMcpCommand(e.target.value)}
+                      placeholder="可执行命令（如 node / npx / uvx）"
+                      className="input font-mono text-xs"
+                    />
+                    <input
+                      value={mcpArgsText}
+                      onChange={(e) => setMcpArgsText(e.target.value)}
+                      placeholder="参数（空格分隔，如 mcp-server.mjs --profile read_only）"
+                      className="input font-mono text-xs"
+                    />
+                  </div>
+                ) : (
+                  <input
+                    value={mcpUrl}
+                    onChange={(e) => setMcpUrl(e.target.value)}
+                    placeholder="http://127.0.0.1:8787/mcp"
+                    className="input font-mono text-xs"
+                  />
+                )}
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-xs text-fg-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mcpReadOnly}
+                      onChange={(e) => setMcpReadOnly(e.target.checked)}
+                      className="rounded accent-[var(--accent)]"
+                    />
+                    <span>强制只读安全护栏（拦截 delete / write / exec / push 类工具）</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!mcpName.trim()) {
+                        pushToast({ level: 'warn', message: '请填写外部 MCP 名称' });
+                        return;
+                      }
+                      try {
+                        await apiFetch('/api/mcp/external', {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            name: mcpName.trim(),
+                            transport: mcpTransport,
+                            command: mcpCommand.trim(),
+                            args: mcpArgsText
+                              .split(/\s+/)
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                            url: mcpUrl.trim(),
+                            readOnly: mcpReadOnly,
+                          }),
+                        });
+                        setMcpName('');
+                        setMcpCommand('');
+                        setMcpArgsText('');
+                        setMcpUrl('');
+                        pushToast({ level: 'success', message: '已注册外部 MCP 服务器' });
+                        await loadExternalMcp();
+                      } catch (err) {
+                        pushToast({ level: 'error', message: err instanceof Error ? err.message : '注册失败' });
+                      }
+                    }}
+                    className="btn btn-primary btn-sm shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 添加
+                  </button>
+                </div>
+              </div>
+
+              {extServers.length === 0 ? (
+                <div className="card p-6 text-center text-xs text-fg-muted">暂未注册外部 MCP Server</div>
+              ) : (
+                <div className="space-y-2.5">
+                  {extServers.map((srv) => (
+                    <div key={srv.id} className="card p-3.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-ui font-semibold text-fg truncate">{srv.name}</span>
+                            <span className="chip tone-neutral font-mono">{srv.transport}</span>
+                            <span
+                              className={`chip ${
+                                srv.lastStatus === 'online'
+                                  ? 'tone-success'
+                                  : srv.lastStatus === 'error'
+                                    ? 'tone-danger'
+                                    : 'tone-neutral'
+                              }`}
+                            >
+                              {srv.lastStatus === 'online'
+                                ? `在线 · ${srv.cachedTools.length} 工具`
+                                : srv.lastStatus === 'error'
+                                  ? '异常'
+                                  : '未探测'}
+                            </span>
+                            {srv.readOnly && <span className="chip tone-info">只读</span>}
+                          </div>
+                          <div className="text-2xs font-mono text-fg-faint truncate mt-0.5">
+                            {srv.transport === 'stdio' ? `${srv.command} ${srv.args.join(' ')}` : srv.url}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={probingId === srv.id}
+                            onClick={async () => {
+                              setProbingId(srv.id);
+                              try {
+                                await apiFetch(`/api/mcp/external/${srv.id}/probe`, { method: 'POST' });
+                                pushToast({ level: 'success', message: `已完成「${srv.name}」探活` });
+                                await loadExternalMcp();
+                              } catch (err) {
+                                pushToast({ level: 'error', message: err instanceof Error ? err.message : '探活失败' });
+                                await loadExternalMcp();
+                              } finally {
+                                setProbingId(null);
+                              }
+                            }}
+                            className="btn btn-secondary btn-sm"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${probingId === srv.id ? 'animate-spin' : ''}`} /> 探活
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/mcp/external/${srv.id}`, { method: 'DELETE' });
+                              await loadExternalMcp();
+                            }}
+                            aria-label="删除外部 MCP"
+                            className="btn btn-ghost btn-icon-sm text-fg-faint hover:text-danger"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      {srv.lastError && <div className="text-xs text-danger break-words">{srv.lastError}</div>}
+                      {srv.cachedTools.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {srv.cachedTools.slice(0, 12).map((t) => (
+                            <button
+                              key={t.name}
+                              type="button"
+                              title={t.description || t.name}
+                              onClick={async () => {
+                                try {
+                                  const res = await apiFetch<{ text: string }>(`/api/mcp/external/${srv.id}/call`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({ toolName: t.name, arguments: {} }),
+                                  });
+                                  setToolCallOut({ serverId: srv.id, toolName: t.name, text: res.text });
+                                  pushToast({ level: 'success', message: `调用 ${t.name} 成功` });
+                                } catch (err) {
+                                  pushToast({
+                                    level: 'error',
+                                    message: err instanceof Error ? err.message : '工具调用失败',
+                                  });
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated px-2 h-6 text-2xs font-mono text-fg-2 hover:border-accent/50 cursor-pointer"
+                            >
+                              <Play className="w-2.5 h-2.5 text-accent-text" /> {t.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {toolCallOut && toolCallOut.serverId === srv.id && (
+                        <pre className="max-h-32 overflow-y-auto rounded-lg border border-line bg-canvas p-2 font-mono text-2xs text-fg-2">
+                          {`[${toolCallOut.toolName}]\n${toolCallOut.text.slice(0, 1500)}`}
+                        </pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

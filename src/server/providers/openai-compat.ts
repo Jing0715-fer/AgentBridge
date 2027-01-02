@@ -1,4 +1,5 @@
 import type { HubConfig } from '../../shared/schemas.js';
+import type { ExternalMcpRegistry } from '../mcp/external-mcp-registry.js';
 import { validateOutboundUrl } from '../security/ssrf.js';
 import type { AgentProvider, ModelInfo, ProviderHealth, ProviderTurnContext, ProviderTurnResult } from './types.js';
 
@@ -13,6 +14,8 @@ export class OpenAiCompatProvider implements AgentProvider {
     localFiles: false,
     imageGen: false,
   };
+
+  constructor(private readonly externalMcp?: ExternalMcpRegistry) {}
 
   private resolveHeaders(config: HubConfig): Record<string, string> {
     const h: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -127,6 +130,101 @@ export class OpenAiCompatProvider implements AgentProvider {
     ctx.signal?.addEventListener('abort', onExt, { once: true });
 
     try {
+      // M9: Optional read-only External MCP tool-calling bridge (max 2 hops; gracefully falls back to streaming)
+      const mcpTools = this.externalMcp?.listAvailableReadOnlyTools() || [];
+      if (mcpTools.length > 0 && this.externalMcp) {
+        const fnMap = new Map<string, { serverId: string; toolName: string }>();
+        const openAiTools = mcpTools.map((entry, idx) => {
+          const fnName = `mcp_${idx}_${entry.tool.name.replace(/[^a-zA-Z0-9_-]/g, '_')}`.slice(0, 64);
+          fnMap.set(fnName, { serverId: entry.serverId, toolName: entry.tool.name });
+          return {
+            type: 'function',
+            function: {
+              name: fnName,
+              description: `[${entry.serverName}] ${entry.tool.description || entry.tool.name}`,
+              parameters: entry.tool.inputSchema || { type: 'object', properties: {} },
+            },
+          };
+        });
+
+        const messages: Array<Record<string, unknown>> = [{ role: 'user', content: ctx.prompt }];
+        let totalIn = 0;
+        let totalOut = 0;
+        let handledByToolLoop = false;
+        let finalContent = '';
+
+        for (let hop = 0; hop < 3; hop += 1) {
+          const tResp = await fetch(`${base}/chat/completions`, {
+            method: 'POST',
+            headers: this.resolveHeaders(ctx.config),
+            signal: controller.signal,
+            body: JSON.stringify({
+              model,
+              stream: false,
+              messages,
+              ...(hop < 2 ? { tools: openAiTools, tool_choice: 'auto' } : {}),
+            }),
+          });
+          if (!tResp.ok) break; // fall back to standard streaming path if local model rejects tools
+          const data = (await tResp.json().catch(() => null)) as any;
+          const choiceMsg = data?.choices?.[0]?.message;
+          if (!choiceMsg) break;
+          if (data?.usage) {
+            totalIn += Number(data.usage.prompt_tokens || 0);
+            totalOut += Number(data.usage.completion_tokens || 0);
+          }
+
+          const toolCalls = Array.isArray(choiceMsg.tool_calls) ? choiceMsg.tool_calls : [];
+          if (toolCalls.length === 0 || hop >= 2) {
+            finalContent = String(choiceMsg.content || '').trim();
+            handledByToolLoop = Boolean(finalContent);
+            break;
+          }
+
+          messages.push(choiceMsg);
+          for (const tc of toolCalls.slice(0, 4)) {
+            const mapped = fnMap.get(String(tc?.function?.name || ''));
+            let toolOutput = 'Tool not found';
+            if (mapped) {
+              try {
+                const parsedArgs =
+                  typeof tc.function.arguments === 'string' && tc.function.arguments.trim()
+                    ? (JSON.parse(tc.function.arguments) as Record<string, unknown>)
+                    : {};
+                ctx.onStream?.({ type: 'status', text: `调用外部 MCP 工具 ${mapped.toolName}...`, stream: 'status' });
+                const callRes = await this.externalMcp.callTool(mapped.serverId, mapped.toolName, parsedArgs);
+                toolOutput = callRes.text || JSON.stringify(callRes.content);
+              } catch (toolErr) {
+                toolOutput = `Error: ${toolErr instanceof Error ? toolErr.message : String(toolErr)}`;
+              }
+            }
+            messages.push({
+              role: 'tool',
+              tool_call_id: String(tc.id || `call_${hop}`),
+              content: toolOutput.slice(0, 6000),
+            });
+          }
+        }
+
+        if (handledByToolLoop) {
+          ctx.onStream?.({ type: 'delta', text: finalContent, stream: 'delta' });
+          return {
+            ok: true,
+            providerId: this.id,
+            transport: 'http-mcp-tools',
+            text: finalContent,
+            stderr: '',
+            exitCode: 0,
+            durationMs: Date.now() - started,
+            cwd: ctx.cwd,
+            model,
+            inputTokens: totalIn || null,
+            outputTokens: totalOut || null,
+            error: null,
+          };
+        }
+      }
+
       const resp = await fetch(`${base}/chat/completions`, {
         method: 'POST',
         headers: this.resolveHeaders(ctx.config),
