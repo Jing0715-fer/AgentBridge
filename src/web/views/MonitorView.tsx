@@ -1,8 +1,7 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { Activity, RefreshCw } from 'lucide-react';
-import { DEBATE_PRESETS } from '@shared/constants';
 import { apiFetch } from '@web/api/client';
-import { FinOpsPanel } from '@web/components/FinOpsPanel';
+import { FinOpsPanel, type CostAttributionData, type CostTrendsData } from '@web/components/FinOpsPanel';
 import {
   OpsGovernancePanel,
   type DbHealthItem,
@@ -10,17 +9,63 @@ import {
   type OutboundWebhookItem,
 } from '@web/components/OpsGovernancePanel';
 import { SchedulesPanel } from '@web/components/SchedulesPanel';
-import { formatBytes, formatTimeShort } from '@web/utils/markdown';
+import {
+  MonitorTelemetryTables,
+  type AgentMetricRow,
+  type AgentRuntimeRow,
+  type BehaviorLogItem,
+  type PresetMetricRow,
+  type ProviderMetricRow,
+} from '@web/components/monitor/MonitorTelemetryTables';
+import { formatBytes } from '@web/utils/markdown';
 
 const ObservabilityWaterfallPanel = lazy(() =>
   import('@web/components/ObservabilityWaterfallPanel').then((m) => ({ default: m.ObservabilityWaterfallPanel }))
 );
 
+interface MonitorSummaryData {
+  totals: { sessions: number; activeSessions: number; dbFileBytes: number };
+  config?: { writePolicy?: { defaultWorkspace?: string } };
+  agents: AgentRuntimeRow[];
+  recentBehaviors: BehaviorLogItem[];
+}
+
+interface CollaborationMetricsData {
+  summary: {
+    firstPassVerifyRate?: number | null;
+    avgRoundsToComplete: number;
+    p50LatencyMs?: number | null;
+    p95LatencyMs?: number | null;
+    avgTokensPerGreenDelivery?: number | null;
+    circuitBreakerIntercepts?: number;
+    totalEstimatedTokens?: number;
+  };
+  comparisons?: {
+    silentContract: {
+      onAvgTokensPerGreenDelivery: number | null;
+      offAvgTokensPerGreenDelivery: number | null;
+      onSessions: number;
+      offSessions: number;
+    };
+    pitfalls: { entryCount: number; totalHits: number; firstPassVerifyRate: number | null };
+    visualVerify: { totalRuns: number; failedRuns: number; diffRegressions: number };
+    forkReplay: {
+      forkedCompletionRate: number | null;
+      standardCompletionRate: number | null;
+      forkedSessions: number;
+      standardSessions: number;
+    };
+  };
+  byPreset?: PresetMetricRow[];
+  byProvider?: ProviderMetricRow[];
+  agents: AgentMetricRow[];
+}
+
 export function MonitorView() {
-  const [summary, setSummary] = useState<any>(null);
-  const [metrics, setMetrics] = useState<any>(null);
-  const [costAttr, setCostAttr] = useState<any>(null);
-  const [costTrends, setCostTrends] = useState<any>(null);
+  const [summary, setSummary] = useState<MonitorSummaryData | null>(null);
+  const [metrics, setMetrics] = useState<CollaborationMetricsData | null>(null);
+  const [costAttr, setCostAttr] = useState<CostAttributionData | null>(null);
+  const [costTrends, setCostTrends] = useState<CostTrendsData | null>(null);
   const [dbHealth, setDbHealth] = useState<DbHealthItem | null>(null);
   const [webhooks, setWebhooks] = useState<OutboundWebhookItem[]>([]);
   const [deliveries, setDeliveries] = useState<OutboundDeliveryItem[]>([]);
@@ -30,16 +75,16 @@ export function MonitorView() {
     setLoading(true);
     try {
       const [s, m, wh, deliv, ca, ct, dbh] = await Promise.all([
-        apiFetch('/api/monitor/summary', { signal }),
-        apiFetch('/api/metrics/collaboration', { signal }),
+        apiFetch<MonitorSummaryData>('/api/monitor/summary', { signal }),
+        apiFetch<CollaborationMetricsData>('/api/metrics/collaboration', { signal }),
         apiFetch<{ webhooks: OutboundWebhookItem[] }>('/api/control-plane/outbound-webhooks', { signal }).catch(() => ({
           webhooks: [],
         })),
         apiFetch<{ deliveries: OutboundDeliveryItem[] }>('/api/control-plane/outbound-webhooks/deliveries?limit=20', {
           signal,
         }).catch(() => ({ deliveries: [] })),
-        apiFetch('/api/benchmarks/cost-attribution', { signal }).catch(() => null),
-        apiFetch('/api/benchmarks/cost-trends?days=14', { signal }).catch(() => null),
+        apiFetch<CostAttributionData>('/api/benchmarks/cost-attribution', { signal }).catch(() => null),
+        apiFetch<CostTrendsData>('/api/benchmarks/cost-trends?days=14', { signal }).catch(() => null),
         apiFetch<DbHealthItem>('/api/ops/db/health', { signal }).catch(() => null),
       ]);
       setSummary(s);
@@ -66,10 +111,6 @@ export function MonitorView() {
     };
   }, []);
 
-  const recentBehaviors: any[] = summary?.recentBehaviors || [];
-  const byPreset: any[] = metrics?.byPreset || [];
-  const byProvider: any[] = metrics?.byProvider || [];
-
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden bg-canvas">
       <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-line bg-surface/70 shrink-0">
@@ -90,7 +131,6 @@ export function MonitorView() {
       <div className="flex-1 overflow-y-auto p-5 space-y-5 text-ui">
         {metrics && summary && (
           <>
-            {/* KPI Summary */}
             <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3">
               {[
                 { label: '会话总数 / 活跃', value: `${summary.totals.sessions} / ${summary.totals.activeSessions}` },
@@ -105,7 +145,7 @@ export function MonitorView() {
                 {
                   label: '延迟 P50 / P95',
                   value: metrics.summary.p50LatencyMs
-                    ? `${(metrics.summary.p50LatencyMs / 1000).toFixed(1)}s / ${(metrics.summary.p95LatencyMs / 1000).toFixed(1)}s`
+                    ? `${(metrics.summary.p50LatencyMs / 1000).toFixed(1)}s / ${((metrics.summary.p95LatencyMs || 0) / 1000).toFixed(1)}s`
                     : '-',
                 },
                 {
@@ -116,14 +156,8 @@ export function MonitorView() {
                       ? Number(metrics.summary.avgTokensPerGreenDelivery).toLocaleString()
                       : '-',
                 },
-                {
-                  label: '自动熔断拦截',
-                  value: `${Number(metrics.summary.circuitBreakerIntercepts || 0)} 次`,
-                },
-                {
-                  label: '累计估算 Token',
-                  value: Number(metrics.summary.totalEstimatedTokens || 0).toLocaleString(),
-                },
+                { label: '自动熔断拦截', value: `${Number(metrics.summary.circuitBreakerIntercepts || 0)} 次` },
+                { label: '累计估算 Token', value: Number(metrics.summary.totalEstimatedTokens || 0).toLocaleString() },
                 { label: 'SQLite 存储占用', value: formatBytes(summary.totals.dbFileBytes) },
               ].map((k) => (
                 <div key={k.label} className="card p-4">
@@ -135,7 +169,6 @@ export function MonitorView() {
               ))}
             </div>
 
-            {/* v3.3/v3.4 Comparative A/B & ROI Benchmarks + Pitfall Pack Export/Import */}
             {metrics.comparisons && (
               <div className="card overflow-hidden">
                 <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2 flex-wrap">
@@ -153,9 +186,7 @@ export function MonitorView() {
                           a.download = `agentbridge-pitfalls-${new Date().toISOString().slice(0, 10)}.json`;
                           a.click();
                           URL.revokeObjectURL(url);
-                        } catch {
-                          // ignore download error
-                        }
+                        } catch {}
                       }}
                       className="btn btn-secondary btn-xs"
                     >
@@ -179,9 +210,7 @@ export function MonitorView() {
                               body: JSON.stringify({ targetWorkspaceDir: targetWs, items: parsed.items || [] }),
                             });
                             await load();
-                          } catch {
-                            // ignore invalid JSON
-                          }
+                          } catch {}
                         }}
                       />
                     </label>
@@ -195,9 +224,7 @@ export function MonitorView() {
                             body: JSON.stringify({ sourceWorkspaceDir: srcWs }),
                           });
                           await load();
-                        } catch {
-                          // ignore sync error
-                        }
+                        } catch {}
                       }}
                       className="btn btn-secondary btn-xs"
                     >
@@ -247,169 +274,14 @@ export function MonitorView() {
               </div>
             )}
 
-            {/* v3.1 Preset & Provider Comparison Cards */}
-            {(byPreset.length > 0 || byProvider.length > 0) && (
-              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                <div className="card overflow-hidden">
-                  <div className="px-4 py-3 border-b border-line flex items-center justify-between">
-                    <span className="text-ui font-semibold text-fg">按讨论阵型 (Preset) 效能对比</span>
-                    <span className="section-label">First-Pass / P95</span>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead className="bg-elevated/70">
-                        <tr className="border-b border-line text-2xs uppercase tracking-wider text-fg-faint">
-                          <th className="py-2 px-4 font-medium">阵型</th>
-                          <th className="py-2 px-3 font-medium">会话 / 轮次</th>
-                          <th className="py-2 px-3 font-medium">首验率</th>
-                          <th className="py-2 px-3 font-medium">P50 / P95</th>
-                          <th className="py-2 px-3 font-medium">Token</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-line font-mono text-xs tabular-nums">
-                        {byPreset.map((row: any) => {
-                          const label = (DEBATE_PRESETS as Record<string, { badge: string }>)[row.debatePreset]?.badge || row.debatePreset;
-                          return (
-                            <tr key={row.debatePreset} className="hover:bg-hover/40 transition-colors">
-                              <td className="py-2 px-4 font-sans font-medium text-fg">{label}</td>
-                              <td className="py-2 px-3 text-fg-2">
-                                {row.sessions} / {row.turns}
-                              </td>
-                              <td className="py-2 px-3">
-                                {row.firstPassVerifyRate !== null ? (
-                                  <span className={row.firstPassVerifyRate >= 70 ? 'text-success font-medium' : 'text-warning font-medium'}>
-                                    {row.firstPassVerifyRate}%
-                                  </span>
-                                ) : (
-                                  <span className="text-fg-faint">-</span>
-                                )}
-                              </td>
-                              <td className="py-2 px-3 text-fg-2">
-                                {row.p50LatencyMs
-                                  ? `${(row.p50LatencyMs / 1000).toFixed(1)}s / ${(row.p95LatencyMs / 1000).toFixed(1)}s`
-                                  : '-'}
-                              </td>
-                              <td className="py-2 px-3 text-accent-text">{Number(row.totalTokens || 0).toLocaleString()}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+            <MonitorTelemetryTables
+              byPreset={metrics.byPreset || []}
+              byProvider={metrics.byProvider || []}
+              agents={metrics.agents || []}
+              runtimeAgents={summary.agents || []}
+              recentBehaviors={summary.recentBehaviors || []}
+            />
 
-                <div className="card overflow-hidden">
-                  <div className="px-4 py-3 border-b border-line flex items-center justify-between">
-                    <span className="text-ui font-semibold text-fg">按 Provider 效能与延迟分布</span>
-                    <span className="section-label">Provider SLA</span>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead className="bg-elevated/70">
-                        <tr className="border-b border-line text-2xs uppercase tracking-wider text-fg-faint">
-                          <th className="py-2 px-4 font-medium">Provider</th>
-                          <th className="py-2 px-3 font-medium">成功率 / Pass@1</th>
-                          <th className="py-2 px-3 font-medium">P50 / P95</th>
-                          <th className="py-2 px-3 font-medium">单轮 Token</th>
-                          <th className="py-2 px-3 font-medium">总 Token</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-line font-mono text-xs tabular-nums">
-                        {byProvider.map((row: any) => (
-                          <tr key={row.providerId} className="hover:bg-hover/40 transition-colors">
-                            <td className="py-2 px-4 font-medium text-fg">
-                              <span>{row.providerId}</span>
-                              {row.paretoOptimal && (
-                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-success/15 text-success text-2xs font-sans">
-                                  ★ Pareto
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-2 px-3">
-                              <span className={row.successRate >= 85 ? 'text-success font-medium' : 'text-warning font-medium'}>
-                                {row.successRate}%
-                              </span>
-                              {typeof row.passAt1Rate === 'number' && (
-                                <span className="ml-1 text-2xs text-fg-muted">({row.passAt1Rate}%)</span>
-                              )}
-                            </td>
-                            <td className="py-2 px-3 text-fg-2">
-                              {row.p50LatencyMs
-                                ? `${(row.p50LatencyMs / 1000).toFixed(1)}s / ${(row.p95LatencyMs / 1000).toFixed(1)}s`
-                                : '-'}
-                            </td>
-                            <td className="py-2 px-3 text-fg-2">{Number(row.avgTokensPerTurn || 0).toLocaleString()}</td>
-                            <td className="py-2 px-3 text-accent-text">{Number(row.totalTokens || 0).toLocaleString()}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Per-Agent Telemetry Table */}
-            <div className="card overflow-hidden">
-              <div className="px-4 py-3 border-b border-line flex items-center justify-between">
-                <span className="text-ui font-semibold text-fg">各 Agent 执行成功率、延迟与上下文节省</span>
-                <span className="section-label">Telemetry</span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead className="sticky top-0 bg-elevated/80 backdrop-blur-xs">
-                    <tr className="border-b border-line text-2xs uppercase tracking-wider text-fg-faint">
-                      <th className="py-2.5 px-4 font-medium">Agent</th>
-                      <th className="py-2.5 px-3 font-medium">成功 / 失败</th>
-                      <th className="py-2.5 px-3 font-medium">成功率</th>
-                      <th className="py-2.5 px-3 font-medium">平均延迟</th>
-                      <th className="py-2.5 px-3 font-medium">增量节省</th>
-                      <th className="py-2.5 px-3 font-medium">小时配额</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line font-mono text-xs tabular-nums">
-                    {metrics.agents.map((ag: any) => {
-                      const rt = summary.agents.find((x: any) => x.id === ag.id);
-                      const rate = Math.max(0, Math.min(100, Number(ag.successRate) || 0));
-                      const barTone = rate >= 85 ? 'bg-success' : rate >= 60 ? 'bg-warning' : 'bg-danger';
-                      return (
-                        <tr key={ag.id} className="hover:bg-hover/50 transition-colors">
-                          <td className="py-2.5 px-4 font-sans font-medium text-fg">
-                            <span>{ag.name}</span>{' '}
-                            <span className="text-fg-faint font-mono text-xs">@{ag.handle}</span>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span className="text-success font-medium">{ag.turns}</span>
-                            <span className="text-fg-faint mx-1">/</span>
-                            <span className="text-danger font-medium">{ag.failedTurns}</span>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <div className="flex items-center gap-2">
-                              <span className="w-9 text-fg-2">{rate}%</span>
-                              <div className="w-16 h-1.5 rounded-full bg-elevated overflow-hidden">
-                                <div className={`h-full rounded-full ${barTone}`} style={{ width: `${rate}%` }} />
-                              </div>
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-3 text-fg-2">
-                            {ag.avgLatencyMs ? `${(ag.avgLatencyMs / 1000).toFixed(1)}s` : '-'}
-                          </td>
-                          <td className="py-2.5 px-3 text-accent-text font-medium">{ag.savingPct}%</td>
-                          <td className="py-2.5 px-3 text-fg-2">
-                            {rt ? `${rt.usedThisHour}/${rt.maxPerHour}` : '-'}
-                            {rt?.cooldownRemainingSec ? (
-                              <span className="ml-1 text-warning">(冷却 {rt.cooldownRemainingSec}s)</span>
-                            ) : null}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* v4.0–v4.1 Modularized FinOps, Ops Governance & Autonomous Scheduler Panels */}
             <FinOpsPanel costAttr={costAttr} costTrends={costTrends} />
             <Suspense fallback={null}>
               <ObservabilityWaterfallPanel />
@@ -421,35 +293,6 @@ export function MonitorView() {
               deliveries={deliveries}
               onRefresh={load}
             />
-
-            {/* Behavior Stream */}
-            <div className="card overflow-hidden">
-              <div className="px-4 py-3 border-b border-line flex items-center justify-between">
-                <span className="text-ui font-semibold text-fg">最近审计行为流</span>
-                <span className="chip tone-neutral font-mono tabular-nums">{recentBehaviors.length}</span>
-              </div>
-              {recentBehaviors.length === 0 ? (
-                <div className="py-10 text-center text-xs text-fg-muted">暂无审计行为记录</div>
-              ) : (
-                <div className="divide-y divide-line max-h-80 overflow-y-auto">
-                  {recentBehaviors.slice(0, 60).map((b: any) => (
-                    <div
-                      key={b.id}
-                      className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-hover/40 transition-colors"
-                    >
-                      <div className="min-w-0 flex items-center gap-2">
-                        <span className="font-mono font-medium text-accent-text shrink-0">@{b.agentId}</span>
-                        <span className="chip tone-neutral font-mono shrink-0">{b.action}</span>
-                        <span className="truncate text-fg-2">{b.detail}</span>
-                      </div>
-                      <span className="font-mono text-2xs tabular-nums text-fg-faint shrink-0">
-                        {formatTimeShort(b.timestamp)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
           </>
         )}
       </div>

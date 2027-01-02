@@ -1,4 +1,5 @@
 import { selectBanditArm } from './bandit-router.js';
+import { evaluateWorkspaceQuota } from '../telemetry/finops-breaker.js';
 import type { ExternalMcpRegistry } from '../mcp/external-mcp-registry.js';
 import type { WriteService } from '../policy/write-service.js';
 import type { AgentBridgeStore } from '../storage/db.js';
@@ -30,6 +31,7 @@ export interface PoolResolveRequest {
   requiredCapabilities?: ModelCapabilityTag[];
   preferredStrategy?: RoutingStrategy;
   excludeProviderIds?: string[];
+  workspaceDir?: string;
   nowMs?: number;
 }
 
@@ -146,10 +148,24 @@ export class ModelPoolRouter {
 
   resolveEndpoint(req: PoolResolveRequest = {}): PoolResolveResult {
     const policy = this.getRoutingPolicy();
-    const strategy = req.preferredStrategy ?? policy.strategy;
+    let strategy: RoutingStrategy = req.preferredStrategy ?? policy.strategy;
     const required = (req.requiredCapabilities || []).filter(Boolean);
     const exclude = new Set(req.excludeProviderIds || []);
     const nowMs = req.nowMs ?? Date.now();
+
+    // M50: Automatic FinOps soft-degrade to cost_first when workspace reaches soft_degrade threshold
+    if (!req.preferredStrategy) {
+      const wsDir = req.workspaceDir || this.store.getConfig().writePolicy.defaultWorkspace || '*';
+      try {
+        const quotaDecision = evaluateWorkspaceQuota(this.store, wsDir, nowMs);
+        if (
+          (quotaDecision.status === 'soft_degrade' || quotaDecision.status === 'hard_blocked') &&
+          quotaDecision.recommendedStrategy
+        ) {
+          strategy = quotaDecision.recommendedStrategy;
+        }
+      } catch {}
+    }
 
     const allEnabled = this.store.modelPool.listEndpoints().filter((ep) => {
       if (!ep.enabled) return false;

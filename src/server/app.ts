@@ -8,6 +8,7 @@ import type { AppContext } from './app-context.js';
 import { SchedulerEngine } from './control-plane/scheduler-engine.js';
 import { ControlPlaneTriggerEngine } from './control-plane/trigger-engine.js';
 import { EvalEngine } from './evals/eval-engine.js';
+import { runOvernightFlywheelSweep } from './evals/flywheel-scheduler.js';
 import { DeliveryService } from './git/delivery-service.js';
 import { WorktreeManager } from './git/worktree-manager.js';
 import { ExternalMcpRegistry } from './mcp/external-mcp-registry.js';
@@ -23,6 +24,7 @@ import { createAttachmentRoutes } from './routes/attachments.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createAutopilotRoutes } from './routes/autopilot.js';
 import { createBanditRoutes } from './routes/bandit.js';
+import { createFinOpsQuotaRoutes } from './routes/finops-quotas.js';
 import { createFlywheelRoutes } from './routes/flywheel.js';
 import { createCanaryRoutes } from './routes/canary.js';
 import { createControlPlaneRoutes } from './routes/control-plane.js';
@@ -234,6 +236,27 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
     return { id: res.child.id, title: res.child.title, depth: res.depth, status: res.child.status };
   });
 
+  // M47: Register overnight autonomous flywheel scheduler executor
+  scheduler.registerExecutor('flywheel.overnight', async (job) => {
+    const report = runOvernightFlywheelSweep(ctx, {
+      lookbackHours: Number(job.payload.lookbackHours ?? 24),
+      maxCases: Number(job.payload.maxCases ?? 10),
+      maxBudgetUsd: Number(job.payload.maxBudgetUsd ?? 1.0),
+      workspaceDir: job.repoDir || undefined,
+    });
+    return {
+      ok: true,
+      estimatedUsd: report.estimatedUsd,
+      summary: `夜间飞轮扫描 ${report.scannedFailures} 项，提升 ${report.promotedCount}、寻优 ${report.sweptCount}、沉淀记忆 ${report.crystallizedCount}`,
+      metrics: {
+        runId: report.id,
+        scannedFailures: report.scannedFailures,
+        sweptCount: report.sweptCount,
+        stoppedByQuota: report.stoppedByQuota,
+      },
+    };
+  });
+
   const app = new Hono();
 
   // Global error boundary (never crash process on malformed request!)
@@ -285,6 +308,7 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
   app.route('/', createReplayRoutes(ctx));
   app.route('/', createWorkerRoutes(ctx));
   app.route('/', createBanditRoutes(ctx));
+  app.route('/', createFinOpsQuotaRoutes(ctx));
   app.route('/', createFlywheelRoutes(ctx));
   app.route('/', createOpenApiRoutes());
   app.route('/', createExternalMcpRoutes(ctx));

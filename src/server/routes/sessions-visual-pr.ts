@@ -51,7 +51,7 @@ export function registerSessionVisualPrRoutes(app: Hono, ctx: AppContext): void 
   });
 
   app.post('/api/sessions/:id/arena', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
+    const body = (await c.req.json().catch(() => ({}))) as NonNullable<Parameters<typeof ctx.arenas.createArena>[1]>;
     try {
       const result = await ctx.arenas.createArena(c.req.param('id'), {
         labelA: body.labelA,

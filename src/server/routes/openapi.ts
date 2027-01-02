@@ -5,9 +5,9 @@ export function buildOpenApiDocument(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'AgentBridge Hub Control Plane API',
-      version: '4.8.0',
+      version: '4.9.0',
       description:
-        'Multi-agent collaboration workbench, deterministic replay, distributed remote workers, Bandit auto-router, canary optimizer, sandbox runner, and tamper-evident audit API.',
+        'Multi-agent collaboration workbench, workspace FinOps quota breaker, overnight autonomous flywheel, real-world repo benchmark harness, HMAC-signed remote workers, IM ChatOps approvals, and tamper-evident audit API.',
     },
     servers: [{ url: 'http://127.0.0.1:3880', description: 'Local AgentBridge Hub' }],
     components: {
@@ -70,7 +70,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         post: { summary: 'Initialize zero-API-key onboarding demo sandbox', responses: { '201': { description: 'Demo session created' } } },
       },
       '/api/ops/doctor': {
-        get: { summary: 'Run 10-point Governance Doctor health check', responses: { '200': { description: 'Doctor report' } } },
+        get: { summary: 'Run 11-point Governance Doctor health check', responses: { '200': { description: 'Doctor report' } } },
       },
       '/api/ops/doctor/fix': {
         post: { summary: 'Execute safe idempotent Governance Doctor remediations', responses: { '200': { description: 'Remediation report' } } },
@@ -119,6 +119,37 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       },
       '/api/flywheel/cases/{id}/crystallize': {
         post: { summary: 'Crystallize winning flywheel lesson into drift-guarded memory', responses: { '201': { description: 'Lesson crystallized' } } },
+      },
+      '/api/flywheel/overnight/run': {
+        post: { summary: 'Trigger overnight autonomous failure-to-eval-to-bandit sweep under quota guard', responses: { '201': { description: 'Overnight report' } } },
+      },
+      '/api/flywheel/overnight/reports': {
+        get: { summary: 'List overnight autonomous flywheel morning digest reports', responses: { '200': { description: 'Overnight reports' } } },
+      },
+      '/api/finops/quotas': {
+        get: { summary: 'List workspace FinOps USD quota policies and live spend status', responses: { '200': { description: 'Quotas' } } },
+        put: { summary: 'Upsert workspace daily/weekly USD quota and hard-breaker policy', responses: { '200': { description: 'Quota saved' } } },
+      },
+      '/api/finops/quotas/status': {
+        get: { summary: 'Evaluate live workspace FinOps quota decision (ok/soft_degrade/hard_blocked)', responses: { '200': { description: 'Quota decision' } } },
+      },
+      '/api/benchmarks/repo/run': {
+        post: { summary: 'Run offline reproducible mini-repo benchmark (static_primary vs bandit_balanced)', responses: { '201': { description: 'Benchmark run' } } },
+      },
+      '/api/benchmarks/repo/leaderboard': {
+        get: { summary: 'Retrieve cost-quality real-world repo benchmark leaderboard', responses: { '200': { description: 'Leaderboard runs' } } },
+      },
+      '/api/workers/jobs/{jobId}/logs': {
+        post: { summary: 'Append DLP-redacted live log chunk for a remote worker job', responses: { '201': { description: 'Log entry' } } },
+      },
+      '/api/workers/jobs/{jobId}/logs/stream': {
+        get: { summary: 'Stream remote worker job logs via SSE or JSON snapshot', responses: { '200': { description: 'SSE/JSON log stream' } } },
+      },
+      '/api/approvals/chatops/card': {
+        post: { summary: 'Build Slack Block Kit or Feishu Interactive Card approval payload', responses: { '201': { description: 'Card payload' } } },
+      },
+      '/api/approvals/chatops/callback': {
+        post: { summary: 'Execute signed Slack/Feishu IM ChatOps approval callback', responses: { '200': { description: 'Callback executed' } } },
       },
     },
   };

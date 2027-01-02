@@ -3,6 +3,7 @@ import path from 'node:path';
 import { scanMemoryDrift } from '../memory/memory-drift-guard.js';
 import type { AgentBridgeStore } from '../storage/db.js';
 import { getDatabaseHealth, verifyHotBackup } from '../storage/db-backup.js';
+import { evaluateWorkspaceQuota } from '../telemetry/finops-breaker.js';
 import { buildProviderParetoBenchmarks } from '../telemetry/metrics-budget.js';
 import { listOutboundDeliveries, listOutboundWebhooks } from './outbound-webhook.js';
 import { discoverRepoAgentBridgeConfig } from './workspace-profile.js';
@@ -263,6 +264,31 @@ export function runGovernanceDoctor(
       staleMemories: drift.staleCount,
       expiredKeys,
       latestAnchorSeq: anchors[0]?.seq ?? null,
+    },
+  });
+
+  // 11. v4.9 Workspace FinOps Quota Breaker & Remote Worker Trust / HMAC Signing Posture
+  const quotaDecision = evaluateWorkspaceQuota(store, repoDir);
+  const workers = store.workers.listWorkers();
+  const unsignedWorkers = workers.filter((w) => !w.hasSigningSecret).length;
+  const quotaWorkerStatus: DoctorCheckStatus =
+    quotaDecision.status === 'hard_blocked'
+      ? 'fail'
+      : quotaDecision.status === 'soft_degrade' || unsignedWorkers > 0
+        ? 'warn'
+        : 'pass';
+  checks.push({
+    id: 'quota_and_worker_trust',
+    title: '工作区配额熔断与 Worker 信任/HMAC 签名',
+    status: quotaWorkerStatus,
+    detail: `配额状态=${quotaDecision.status} (日 $${quotaDecision.dailyUsd.toFixed(4)} / 周 $${quotaDecision.weeklyUsd.toFixed(4)}) · 注册 Worker ${workers.length} 台 (未启用 HMAC 签名 ${unsignedWorkers} 台)`,
+    metrics: {
+      quotaStatus: quotaDecision.status,
+      hasQuota: quotaDecision.hasQuota,
+      dailyUsd: quotaDecision.dailyUsd,
+      weeklyUsd: quotaDecision.weeklyUsd,
+      workerCount: workers.length,
+      unsignedWorkers,
     },
   });
 

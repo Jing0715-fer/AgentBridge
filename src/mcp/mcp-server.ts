@@ -75,7 +75,7 @@ function hubRequest(
   cfg: McpCliConfig,
   pathname: string,
   opts: { method?: string; body?: unknown; timeoutMs?: number } = {}
-): Promise<any> {
+): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const method = opts.method || 'GET';
     const payload = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
@@ -98,9 +98,10 @@ function hubRequest(
         });
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
-          let data: any;
+          let data: unknown;
           try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
-          if ((res.statusCode ?? 500) >= 400) reject(new Error(data?.error || `HTTP ${res.statusCode}`));
+          const errMsg = data && typeof data === 'object' && 'error' in data ? String((data as { error?: unknown }).error || '') : '';
+          if ((res.statusCode ?? 500) >= 400) reject(new Error(errMsg || `HTTP ${res.statusCode}`));
           else resolve(data);
         });
       }
@@ -131,7 +132,7 @@ export function createAgentBridgeMcpServer(cfg: McpCliConfig): Server {
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const name = req.params.name;
-    const args = (req.params.arguments || {}) as Record<string, any>;
+    const args = (req.params.arguments || {}) as Record<string, unknown>;
 
     if (!allowedToolNames.has(name)) {
       return {
@@ -187,7 +188,9 @@ export function createAgentBridgeMcpServer(cfg: McpCliConfig): Server {
       ...V42_MCP_RESOURCES,
     ];
     try {
-      const { sessions } = await requester('/api/sessions', { timeoutMs: 8000 });
+      const { sessions } = (await requester('/api/sessions', { timeoutMs: 8000 })) as {
+        sessions?: Array<{ id: string; title: string }>;
+      };
       for (const s of (sessions || []).slice(0, 15)) {
         resources.push({
           uri: `agentbridge://session/${s.id}/blackboard`,

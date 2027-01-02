@@ -9,6 +9,9 @@ const CanaryExperimentsTab = lazy(() =>
 const FlywheelCard = lazy(() =>
   import('./FlywheelCard').then((m) => ({ default: m.FlywheelCard }))
 );
+const RepoLeaderboardCard = lazy(() =>
+  import('./RepoLeaderboardCard').then((m) => ({ default: m.RepoLeaderboardCard }))
+);
 
 interface EvalSuiteDto {
   id: string;
@@ -372,6 +375,7 @@ export function EvalLabPanel() {
       )}
       <Suspense fallback={null}>
         <FlywheelCard />
+        <RepoLeaderboardCard />
       </Suspense>
     </div>
   );

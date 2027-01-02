@@ -14,7 +14,7 @@ const N = { type: 'number' };
 const B = { type: 'boolean' };
 const SA = { type: 'array', items: S };
 const E = (values: string[]) => ({ type: 'string', enum: values });
-const t = (name: string, description: string, properties: Record<string, any> = {}, required?: string[]): Tool => ({
+const t = (name: string, description: string, properties: Record<string, object> = {}, required?: string[]): Tool => ({
   name,
   description,
   inputSchema: { type: 'object', properties, ...(required?.length ? { required } : {}) },
@@ -71,7 +71,7 @@ export function getCoreToolsForProfile(agent: string, profile: McpProfile): Tool
 export async function executeCoreToolCall(
   meta: CoreToolAgentMeta,
   name: string,
-  args: Record<string, any>,
+  args: Record<string, unknown>,
   req: HubRequester
 ): Promise<{ handled: boolean; result?: unknown }> {
   const enc = (v: unknown) => encodeURIComponent(String(v || ''));

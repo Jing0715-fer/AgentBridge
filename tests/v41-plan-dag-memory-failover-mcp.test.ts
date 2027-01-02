@@ -327,7 +327,7 @@ describe('v4.1 M9: External MCP Registry, Live Probe & Read-Only Guardrail', () 
     assert.equal(probeRes.status, 200);
     const probed = (await probeRes.json()) as { lastStatus: string; cachedTools: Array<{ name: string }> };
     assert.equal(probed.lastStatus, 'online');
-    assert.equal(probed.cachedTools.length, 20);
+    assert.equal(probed.cachedTools.length, 22);
 
     // Safe read-only tool invocation succeeds
     const callOk = await fetch(`${hub.url}/api/mcp/external/${srv.id}/call`, {

@@ -336,3 +336,118 @@ export async function executeChatOpsAction(
 
   return outcome;
 }
+
+export interface ChatOpsCardInput {
+  kind: 'write' | 'plan_gate' | 'workflow_gate';
+  targetId: string;
+  title: string;
+  summary: string;
+  approveToken: string;
+  rejectToken: string;
+}
+
+/**
+ * M49: Builds a Slack Block Kit interactive approval card payload.
+ */
+export function buildSlackApprovalBlocks(input: ChatOpsCardInput): Record<string, unknown> {
+  return {
+    blocks: [
+      {
+        type: 'header',
+        text: { type: 'plain_text', text: `AgentBridge Approval: ${input.title.slice(0, 120)}` },
+      },
+      {
+        type: 'section',
+        text: { type: 'mrkdwn', text: `*Type:* \`${input.kind}\` · *Target:* \`${input.targetId}\`\n${input.summary.slice(0, 500)}` },
+      },
+      {
+        type: 'actions',
+        elements: [
+          {
+            type: 'button',
+            style: 'primary',
+            text: { type: 'plain_text', text: 'Approve' },
+            action_id: 'agentbridge_approve',
+            value: input.approveToken,
+          },
+          {
+            type: 'button',
+            style: 'danger',
+            text: { type: 'plain_text', text: 'Reject' },
+            action_id: 'agentbridge_reject',
+            value: input.rejectToken,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/**
+ * M49: Builds a Feishu (Lark) Interactive Card approval payload.
+ */
+export function buildFeishuApprovalCard(input: ChatOpsCardInput): Record<string, unknown> {
+  return {
+    config: { wide_screen_mode: true },
+    header: {
+      template: 'blue',
+      title: { tag: 'plain_text', content: `AgentBridge 审批: ${input.title.slice(0, 100)}` },
+    },
+    elements: [
+      {
+        tag: 'markdown',
+        content: `**类型**: \`${input.kind}\` · **目标**: \`${input.targetId}\`\n${input.summary.slice(0, 500)}`,
+      },
+      {
+        tag: 'action',
+        actions: [
+          {
+            tag: 'button',
+            type: 'primary',
+            text: { tag: 'plain_text', content: '批准 (Approve)' },
+            value: { actionToken: input.approveToken, decision: 'approve' },
+          },
+          {
+            tag: 'button',
+            type: 'danger',
+            text: { tag: 'plain_text', content: '拒绝 (Reject)' },
+            value: { actionToken: input.rejectToken, decision: 'reject' },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/**
+ * M49: Verifies Slack (`v0=`) or Feishu HMAC-SHA256 callback signatures with ±300s anti-replay guard.
+ */
+export function verifyChatOpsSignature(opts: {
+  platform: 'slack' | 'feishu';
+  secret: string;
+  timestamp: string;
+  rawBody: string;
+  signature: string;
+  nowMs?: number;
+}): { ok: boolean; error?: string } {
+  const tsSec = Number(opts.timestamp);
+  const nowSec = Math.floor((opts.nowMs ?? Date.now()) / 1000);
+  if (!Number.isFinite(tsSec) || Math.abs(nowSec - tsSec) > 300) {
+    return { ok: false, error: 'ChatOps 回调时间戳超出 ±300s 防重放窗口' };
+  }
+  const provided = String(opts.signature || '').trim();
+  if (!provided || !opts.secret) {
+    return { ok: false, error: '缺少 ChatOps 回调签名或密钥' };
+  }
+  const expected =
+    opts.platform === 'slack'
+      ? `v0=${crypto.createHmac('sha256', opts.secret).update(`v0:${opts.timestamp}:${opts.rawBody}`, 'utf8').digest('hex')}`
+      : crypto.createHmac('sha256', opts.secret).update(`${opts.timestamp}\n${opts.rawBody}`, 'utf8').digest('hex');
+
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, error: `${opts.platform} ChatOps HMAC 签名校验失败` };
+  }
+  return { ok: true };
+}

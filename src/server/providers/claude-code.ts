@@ -82,7 +82,13 @@ export class ClaudeCodeProvider implements AgentProvider {
           lineBuf = lineBuf.slice(nl + 1);
           if (!line.startsWith('{')) continue;
           try {
-            const ev = JSON.parse(line) as Record<string, any>;
+            const ev = JSON.parse(line) as {
+              session_id?: unknown;
+              type?: unknown;
+              message?: { content?: Array<{ type?: unknown; text?: unknown; name?: unknown }> };
+              result?: unknown;
+              usage?: { input_tokens?: number; output_tokens?: number };
+            };
             if (ev.session_id) sessionId = String(ev.session_id);
             if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
               for (const block of ev.message.content) {

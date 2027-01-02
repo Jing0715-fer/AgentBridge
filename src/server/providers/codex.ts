@@ -124,7 +124,18 @@ export function parseCodexExecJsonl(stdout: string): {
     const trimmed = rawLine.trim();
     if (!trimmed || !trimmed.startsWith('{')) continue;
     try {
-      const ev = JSON.parse(trimmed) as Record<string, any>;
+      const ev = JSON.parse(trimmed) as {
+        thread_id?: string;
+        session_id?: string;
+        conversation_id?: string;
+        thread?: { id?: string };
+        payload?: { thread_id?: string };
+        type?: string;
+        error?: { message?: string };
+        message?: string;
+        item?: { type?: string; text?: string; content?: Array<{ text?: unknown }> };
+        last_agent_message?: string;
+      };
       if (!threadId) {
         threadId =
           ev.thread_id ||
@@ -145,7 +156,7 @@ export function parseCodexExecJsonl(stdout: string): {
             agentTexts.push(ev.item.text.trim());
           } else if (Array.isArray(ev.item.content)) {
             const joined = ev.item.content
-              .map((c: any) => (typeof c?.text === 'string' ? c.text : ''))
+              .map((c) => (typeof c?.text === 'string' ? c.text : ''))
               .filter(Boolean)
               .join('\n')
               .trim();
@@ -188,7 +199,7 @@ function readLocalCodexModels(): { configModel: string | null; hasAuth: boolean;
     try {
       const raw = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
       const list = Array.isArray(raw?.models) ? raw.models : Array.isArray(raw) ? raw : [];
-      const hasVis = list.some((it: any) => it && typeof it === 'object' && typeof it.visibility === 'string');
+      const hasVis = list.some((it: unknown) => Boolean(it && typeof it === 'object' && typeof (it as { visibility?: unknown }).visibility === 'string'));
       for (const item of list) {
         if (item && typeof item === 'object') {
           if (hasVis && item.visibility !== 'list') continue;
@@ -210,17 +221,18 @@ function readLocalCodexModels(): { configModel: string | null; hasAuth: boolean;
   return { configModel, hasAuth, models };
 }
 
-function extractMcpText(result: any): string {
+function extractMcpText(result: unknown): string {
   if (!result) return '';
   if (typeof result === 'string') return result;
-  if (Array.isArray(result.content)) {
-    const parts = result.content
-      .map((c: any) => (typeof c?.text === 'string' ? c.text.trim() : ''))
+  const r = result as { content?: Array<{ text?: unknown }>; structuredContent?: { content?: unknown }; text?: unknown };
+  if (Array.isArray(r.content)) {
+    const parts = r.content
+      .map((c) => (typeof c?.text === 'string' ? c.text.trim() : ''))
       .filter(Boolean);
     if (parts.length > 0) return parts.join('\n').trim();
   }
-  if (typeof result.structuredContent?.content === 'string') return result.structuredContent.content.trim();
-  if (typeof result.text === 'string') return result.text.trim();
+  if (typeof r.structuredContent?.content === 'string') return r.structuredContent.content.trim();
+  if (typeof r.text === 'string') return r.text.trim();
   return '';
 }
 
@@ -283,7 +295,7 @@ async function runCodexExecOnce(
           lineBuf = lineBuf.slice(nl + 1);
           if (!line.startsWith('{')) continue;
           try {
-            const ev = JSON.parse(line) as Record<string, any>;
+            const ev = JSON.parse(line) as { type?: string; item?: { type?: string; text?: string } };
             if (ev.type === 'item.completed' && ev.item?.type === 'agent_message' && ev.item.text) {
               ctx.onStream({ type: 'delta', text: String(ev.item.text), stream: 'delta' });
             } else if (ev.type === 'item.started' && ev.item?.type) {
@@ -447,7 +459,13 @@ function runCodexMcpOnce(
       } catch {}
     };
 
-    const handleMsg = (msg: any) => {
+    const handleMsg = (msg: {
+      id?: number;
+      method?: string;
+      params?: { msg?: { type?: string; message?: string; delta?: string }; [key: string]: unknown };
+      error?: { message?: string };
+      result?: { isError?: boolean; structuredContent?: { threadId?: string; conversationId?: string }; [key: string]: unknown };
+    }) => {
       if (msg.id === 1) {
         if (msg.error) {
           return finish({
@@ -520,7 +538,7 @@ function runCodexMcpOnce(
               cwd: ctx.cwd,
               model,
               effort,
-              conversationId: nextConv,
+              conversationId: typeof nextConv === 'string' ? nextConv : null,
               error: text || 'Codex MCP 返回空内容或错误',
             },
             true
@@ -538,7 +556,7 @@ function runCodexMcpOnce(
             cwd: ctx.cwd,
             model,
             effort,
-            conversationId: nextConv,
+            conversationId: typeof nextConv === 'string' ? nextConv : null,
             error: null,
           },
           true

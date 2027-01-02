@@ -80,11 +80,12 @@ async function execBin(
       },
     });
     return { stdout, stderr, exitCode: 0 };
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const e = err as { stdout?: unknown; stderr?: unknown; message?: unknown; code?: unknown };
     return {
-      stdout: String(err?.stdout || ''),
-      stderr: String(err?.stderr || err?.message || ''),
-      exitCode: typeof err?.code === 'number' ? err.code : 1,
+      stdout: String(e?.stdout || ''),
+      stderr: String(e?.stderr || e?.message || ''),
+      exitCode: typeof e?.code === 'number' ? e.code : 1,
     };
   }
 }

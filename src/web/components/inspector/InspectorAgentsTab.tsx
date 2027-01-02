@@ -40,7 +40,7 @@ export function InspectorAgentsTab({
         Promise.all(
           ids.map(async (id) => {
             try {
-              const h = await apiFetch<any>(`/api/providers/${id}/health`);
+              const h = await apiFetch<{ online?: boolean; version?: string; error?: string }>(`/api/providers/${id}/health`);
               return [id, { online: Boolean(h.online), version: h.version, error: h.error }] as const;
             } catch {
               return [id, { online: false, error: '探测失败' }] as const;

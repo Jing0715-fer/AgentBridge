@@ -41,7 +41,10 @@ export type SseEventName =
   | 'steering_consumed'
   | 'dlp_alert'
   | 'api_keys_updated'
-  | 'subsession_harvested';
+  | 'subsession_harvested'
+  | 'workspace_quota_exceeded'
+  | 'flywheel_overnight_completed'
+  | 'worker_job_log';
 
 export interface TurnStreamDeltaPayload {
   turnId: string;

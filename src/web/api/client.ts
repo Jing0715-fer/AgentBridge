@@ -26,7 +26,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiFetch<T = any>(
+export async function apiFetch<T = unknown>(
   pathname: string,
   options: RequestInit & { signal?: AbortSignal } = {}
 ): Promise<T> {
@@ -48,7 +48,7 @@ export async function apiFetch<T = any>(
   });
 
   const text = await resp.text();
-  let data: any = {};
+  let data: unknown = {};
   if (text) {
     try {
       data = JSON.parse(text);
@@ -58,13 +58,14 @@ export async function apiFetch<T = any>(
   }
 
   if (!resp.ok) {
+    const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
     const msg =
-      typeof data?.error === 'string'
-        ? data.error
-        : typeof data?.message === 'string'
-          ? data.message
+      typeof obj.error === 'string'
+        ? obj.error
+        : typeof obj.message === 'string'
+          ? obj.message
           : `请求失败 (HTTP ${resp.status})`;
-    throw new ApiError(msg, resp.status, data?.code ?? null, data);
+    throw new ApiError(msg, resp.status, typeof obj.code === 'string' ? obj.code : null, data);
   }
 
   return data as T;

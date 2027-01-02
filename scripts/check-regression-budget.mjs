@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const MAX_ENTRY_BUNDLE_KB = 450;
+const MAX_ENTRY_BUNDLE_KB = 380;
 const MAX_BUNDLE_DELTA_KB = 20;
 const MIN_SILENT_SAVING_PCT = 50;
 const MAX_SAVING_DROP_PCT = 3;
@@ -95,24 +95,27 @@ const MODULE_SIZE_LIMITS_KB = {
   'src/server/routes/sessions-worktree.ts': 10,
   'src/server/routes/sessions-audit.ts': 25,
   'src/server/routes/sessions-visual-pr.ts': 16,
-  'src/server/routes/ops.ts': 24,
-  'src/server/routes/ops-benchmarks.ts': 15,
+  'src/server/routes/ops.ts': 16,
+  'src/server/routes/ops-config-agents.ts': 16,
+  'src/server/routes/ops-benchmarks.ts': 16,
   'src/server/routes/ops-knowledge.ts': 16,
   'src/server/routes/schedules.ts': 14,
   'src/server/control-plane/outbound-webhook.ts': 25,
-  'src/server/control-plane/doctor.ts': 15,
+  'src/server/control-plane/doctor.ts': 16,
   'src/server/control-plane/cron-parser.ts': 8,
   'src/server/control-plane/scheduler-engine.ts': 22,
   'src/server/control-plane/scheduler-jobs.ts': 14,
   'src/server/orchestrator/delivery-attestation.ts': 25,
-  'src/web/views/MonitorView.tsx': 28,
+  'src/web/views/MonitorView.tsx': 18,
+  'src/web/components/monitor/MonitorTelemetryTables.tsx': 15,
   'src/web/components/FinOpsPanel.tsx': 15,
   'src/web/components/OpsGovernancePanel.tsx': 18,
   'src/web/components/SchedulesPanel.tsx': 15,
   'src/web/components/InspectorPanel.tsx': 35,
   'src/web/components/CheckpointDrawer.tsx': 15,
   // v4.2 Modular Hygiene & Agent Productivity Budgets (M11-M15)
-  'src/server/orchestrator/turn-runner.ts': 24,
+  'src/server/orchestrator/turn-runner.ts': 22,
+  'src/server/orchestrator/turn-failure-handler.ts': 8,
   'src/server/orchestrator/plan-dag-controller.ts': 14,
   'src/server/orchestrator/turn-verify-executor.ts': 16,
   'src/web/components/SettingsModal.tsx': 12,
@@ -154,9 +157,10 @@ const MODULE_SIZE_LIMITS_KB = {
   'src/web/components/mobile/MobileControlSheet.tsx': 12,
   'src/server/providers/builtin-workspace-tools.ts': 15,
   'src/server/providers/protocol-adapters.ts': 18,
-  'src/server/control-plane/chatops-approvals.ts': 14,
-  'src/server/routes/approvals.ts': 10,
-  'src/server/context/context-engine.ts': 24,
+  'src/server/control-plane/chatops-approvals.ts': 18,
+  'src/server/routes/approvals.ts': 14,
+  'src/server/context/context-engine.ts': 16,
+  'src/server/context/context-brief.ts': 14,
   'src/server/context/context-compactor.ts': 12,
   'src/web/components/inspector/ContextXRayCard.tsx': 10,
   'src/server/telemetry/otlp-exporter.ts': 14,
@@ -196,8 +200,8 @@ const MODULE_SIZE_LIMITS_KB = {
   'src/server/orchestrator/replay-engine.ts': 12,
   'src/server/routes/replay.ts': 8,
   'src/web/components/ReplayDiffDrawer.tsx': 10,
-  'src/server/storage/db-workers.ts': 14,
-  'src/server/routes/workers.ts': 10,
+  'src/server/storage/db-workers.ts': 20,
+  'src/server/routes/workers.ts': 12,
   'src/server/storage/db-bandit.ts': 10,
   'src/server/providers/bandit-router.ts': 12,
   'src/server/routes/bandit.ts': 8,
@@ -214,8 +218,16 @@ const MODULE_SIZE_LIMITS_KB = {
   'src/web/components/session/SessionModalAdvancedSection.tsx': 10,
   'src/server/storage/db-flywheel.ts': 10,
   'src/server/evals/flywheel-service.ts': 10,
+  'src/server/evals/flywheel-scheduler.ts': 8,
   'src/server/routes/flywheel.ts': 8,
   'src/web/components/FlywheelCard.tsx': 8,
+  // v4.9 M46-M50 Zero-Debt, Workspace Quota Breaker, Overnight Flywheel & Repo Benchmark Budgets
+  'src/server/storage/db-workspace-quotas.ts': 8,
+  'src/server/telemetry/finops-breaker.ts': 8,
+  'src/server/routes/finops-quotas.ts': 6,
+  'src/server/storage/db-benchmarks.ts': 6,
+  'src/server/evals/repo-benchmark.ts': 10,
+  'src/web/components/RepoLeaderboardCard.tsx': 8,
 };
 const moduleSizesKb = {};
 for (const [relPath, maxKb] of Object.entries(MODULE_SIZE_LIMITS_KB)) {

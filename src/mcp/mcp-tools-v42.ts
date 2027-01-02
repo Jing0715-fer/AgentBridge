@@ -76,6 +76,19 @@ export const V42_MCP_READ_ONLY_TOOLS: Tool[] = [
     description: 'List all automated Eval suites and recent evaluation runs.',
     inputSchema: { type: 'object', properties: {} },
   },
+  {
+    name: 'bridge_finops_quotas',
+    description: 'Inspect configured per-workspace FinOps USD quotas and live soft-degrade / hard-block status.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'bridge_repo_benchmark_leaderboard',
+    description: 'Read the real-world mini-repo benchmark leaderboard comparing static_primary vs bandit_balanced.',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number' } },
+    },
+  },
 ];
 
 export const V42_MCP_COLLAB_TOOLS: Tool[] = [
@@ -298,6 +311,15 @@ export async function executeV42ToolCall(
     }
     case 'bridge_worker_pool_status':
       return { handled: true, result: await request('/api/workers') };
+    case 'bridge_finops_quotas':
+      return { handled: true, result: await request('/api/finops/quotas') };
+    case 'bridge_repo_benchmark_leaderboard': {
+      const lim = Number(args.limit || 10);
+      return {
+        handled: true,
+        result: await request(`/api/benchmarks/repo/leaderboard?limit=${Number.isFinite(lim) ? lim : 10}`),
+      };
+    }
     case 'bridge_run_eval_suite':
       return {
         handled: true,

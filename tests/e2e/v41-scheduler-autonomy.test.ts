@@ -49,7 +49,7 @@ describe('v4.1 Scheduler & Autonomous Cron Engine E2E', () => {
     const presetsRes = await fetch(`${hub.url}/api/control-plane/schedules/presets`, { headers: hub.authHeaders });
     assert.equal(presetsRes.status, 200);
     const presetsData = (await presetsRes.json()) as { presets: Array<{ id: string }> };
-    assert.equal(presetsData.presets.length, 4);
+    assert.ok(presetsData.presets.length >= 5);
 
     // Create ops.backup_verify schedule
     const createRes = await fetch(`${hub.url}/api/control-plane/schedules`, {

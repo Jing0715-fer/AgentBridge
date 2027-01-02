@@ -4,6 +4,7 @@ import { LedgerCategorySchema, type LedgerCategory } from '../../shared/schemas.
 import type { AppContext } from '../app-context.js';
 import { buildWorkspaceRepoMap } from '../context/repo-map.js';
 import { runGovernanceDoctor, runGovernanceDoctorFix } from '../control-plane/doctor.js';
+import { runRealWorldRepoBenchmark } from '../evals/repo-benchmark.js';
 import { createOnboardingDemoSandbox } from '../providers/demo-sandbox-provider.js';
 import { resolveSafeWorkingDir } from '../security/policy.js';
 import {
@@ -44,6 +45,22 @@ export function registerOpsBenchmarkRoutes(app: Hono, ctx: AppContext): void {
   // v3.5: Provider Pareto Frontier Benchmarks
   app.get('/api/benchmarks/providers', (c) => {
     return c.json(buildProviderParetoBenchmarks(ctx.store));
+  });
+
+  // M48: Real-World Mini-Repo Benchmark Harness & Cost-Quality Leaderboard
+  app.post('/api/benchmarks/repo/run', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      suiteName?: string;
+      candidateArms?: string[];
+    };
+    const run = runRealWorldRepoBenchmark(ctx, body);
+    return c.json({ ok: true, run }, 201);
+  });
+
+  app.get('/api/benchmarks/repo/leaderboard', (c) => {
+    const limit = Number(c.req.query('limit') || 20);
+    const runs = ctx.store.benchmarks.listRuns(Number.isFinite(limit) ? limit : 20);
+    return c.json({ ok: true, latest: runs[0] || null, runs });
   });
 
   // v3.6: Pareto Auto-Router recommendation

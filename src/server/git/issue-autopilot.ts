@@ -141,8 +141,9 @@ export async function resolveIssueSpec(input: LaunchIssueAutopilotInput, repoDir
         issueUrl: parsed.url || (rawRef.startsWith('https://') ? rawRef : null),
         labels: (parsed.labels || []).map((l) => String(l.name || '')).filter(Boolean),
       };
-    } catch (err: any) {
-      throw new Error(`通过 gh CLI 拉取 Issue (${rawRef}) 失败：${String(err?.stderr || err?.message || err).slice(0, 180)}；可直接填写需求标题离线启动`);
+    } catch (err: unknown) {
+      const e = err as { stderr?: unknown; message?: unknown };
+      throw new Error(`通过 gh CLI 拉取 Issue (${rawRef}) 失败：${String(e?.stderr || e?.message || err).slice(0, 180)}；可直接填写需求标题离线启动`);
     }
   }
 

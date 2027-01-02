@@ -37,6 +37,7 @@ import { nowIso, safeJsonParse } from '../utils/ids.js';
 import { BlobStore } from './blob-store.js';
 import { AttachmentsRepo } from './db-attachments.js';
 import { BanditRepo } from './db-bandit.js';
+import { RepoBenchmarkRepo } from './db-benchmarks.js';
 import { CanaryRepo } from './db-canary.js';
 import { ControlPlaneRepo } from './db-control-plane.js';
 import { EvalsRepo } from './db-evals.js';
@@ -52,6 +53,7 @@ import { SecurityAuditRepo } from './db-security-audit.js';
 import { SessionsRepo } from './db-sessions.js';
 import { TelemetryMemoryRepo } from './db-telemetry.js';
 import { WorkersRepo } from './db-workers.js';
+import { WorkspaceQuotaRepo } from './db-workspace-quotas.js';
 import { WorkflowsRepo } from './db-workflows.js';
 
 export type StoredAgent = Agent & { authToken: string };
@@ -131,7 +133,9 @@ export class AgentBridgeStore {
   public readonly replay: ReplayRepo;
   public readonly workers: WorkersRepo;
   public readonly bandit: BanditRepo;
+  public readonly benchmarks: RepoBenchmarkRepo;
   public readonly flywheel: FlywheelRepo;
+  public readonly quotas: WorkspaceQuotaRepo;
   public readonly security: SecurityAuditRepo;
   private readonly sessionsRepo: SessionsRepo;
   private readonly messagesRepo: MessagesTelemetryRepo;
@@ -163,7 +167,9 @@ export class AgentBridgeStore {
     this.replay = new ReplayRepo(this.db);
     this.workers = new WorkersRepo(this.db);
     this.bandit = new BanditRepo(this.db);
+    this.benchmarks = new RepoBenchmarkRepo(this.db);
     this.flywheel = new FlywheelRepo(this.db);
+    this.quotas = new WorkspaceQuotaRepo(this.db);
     this.security = new SecurityAuditRepo(this.db);
     this.ensureDefaults(defaultWorkspace);
   }

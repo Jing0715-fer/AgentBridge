@@ -4,14 +4,12 @@ import { DEFAULT_FAILOVER_CHAINS, type PermissionTier } from '@shared/schemas';
 import { apiFetch } from '@web/api/client';
 import { useAppStore } from '@web/store/useAppStore';
 
-const lazyTab = <T extends Record<string, any>, K extends keyof T>(loader: () => Promise<T>, key: K) =>
-  lazy(() => loader().then((m) => ({ default: m[key] })));
-const SettingsPolicyTab = lazyTab(() => import('./settings/SettingsPolicyTab'), 'SettingsPolicyTab');
-const SettingsProvidersTab = lazyTab(() => import('./settings/SettingsProvidersTab'), 'SettingsProvidersTab');
-const SettingsModelPoolTab = lazyTab(() => import('./settings/SettingsModelPoolTab'), 'SettingsModelPoolTab');
-const SettingsMcpTab = lazyTab(() => import('./settings/SettingsMcpTab'), 'SettingsMcpTab');
-const SettingsSecurityTab = lazyTab(() => import('./settings/SettingsSecurityTab'), 'SettingsSecurityTab');
-const SettingsGuardrailsTab = lazyTab(() => import('./settings/SettingsGuardrailsTab'), 'SettingsGuardrailsTab');
+const SettingsPolicyTab = lazy(() => import('./settings/SettingsPolicyTab').then((m) => ({ default: m.SettingsPolicyTab })));
+const SettingsProvidersTab = lazy(() => import('./settings/SettingsProvidersTab').then((m) => ({ default: m.SettingsProvidersTab })));
+const SettingsModelPoolTab = lazy(() => import('./settings/SettingsModelPoolTab').then((m) => ({ default: m.SettingsModelPoolTab })));
+const SettingsMcpTab = lazy(() => import('./settings/SettingsMcpTab').then((m) => ({ default: m.SettingsMcpTab })));
+const SettingsSecurityTab = lazy(() => import('./settings/SettingsSecurityTab').then((m) => ({ default: m.SettingsSecurityTab })));
+const SettingsGuardrailsTab = lazy(() => import('./settings/SettingsGuardrailsTab').then((m) => ({ default: m.SettingsGuardrailsTab })));
 
 type SettingsTabId = 'policy' | 'providers' | 'pool' | 'security' | 'mcp' | 'guardrails';
 

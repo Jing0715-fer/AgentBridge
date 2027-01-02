@@ -33,6 +33,8 @@ const SUBCOMMANDS = new Set([
   'key',
   'preflight',
   'flywheel',
+  'quota',
+  'benchmark',
   'init',
   'bundle',
   'approvals',
@@ -152,7 +154,7 @@ function authHeaders(extra = {}) {
 }
 
 function printHelp() {
-  console.log(`AgentBridge v4.8 CLI
+  console.log(`AgentBridge v4.9 CLI
 
 Bridge Mode:
   node bridge-cli.mjs --agent <handle> [--cmd "<bin> [args]"] [--host 127.0.0.1] [--port 3880]
@@ -160,19 +162,21 @@ Bridge Mode:
 DevOps Subcommands:
   node bridge-cli.mjs pareto                                  Query Provider Pareto Frontier benchmarks
   node bridge-cli.mjs cost [--csv]                            Query FinOps cost attribution (JSON or CSV)
+  node bridge-cli.mjs quota [status] [--repo <path>]          Inspect workspace FinOps USD quota & hard-breaker status
+  node bridge-cli.mjs benchmark repo [run|leaderboard]        Run/read real-world mini-repo benchmark leaderboard
   node bridge-cli.mjs checkpoint <sessionId> [--label "..."]  Save a deterministic session checkpoint
   node bridge-cli.mjs attest <sessionId> [--verify] [--md]    Fetch/verify SHA-256 Delivery Attestation
   node bridge-cli.mjs backup [--label "..."] [--vacuum]       Run WAL checkpoint + hot SQLite backup
   node bridge-cli.mjs restore <file> [--data-dir <d>] --confirm  Verify SHA-256 + integrity & restore SQLite backup
-  node bridge-cli.mjs doctor [--repo <path>] [--fix] [--dry-run]  Run 10-point Governance Doctor (or safe self-heal)
+  node bridge-cli.mjs doctor [--repo <path>] [--fix] [--dry-run]  Run 11-point Governance Doctor (or safe self-heal)
   node bridge-cli.mjs openapi [--out <file>]                  Export OpenAPI 3.1 contract JSON
   node bridge-cli.mjs audit verify-chain|anchor|anchors       Verify/anchor SHA-256 hash-chained security audit ledger
   node bridge-cli.mjs replay list <sessionId> | run <snapId>  List or run deterministic offline Turn Replay
-  node bridge-cli.mjs worker list | jobs                      Inspect distributed remote workers & relay jobs
+  node bridge-cli.mjs worker list | jobs | logs <jobId>       Inspect distributed remote workers, jobs & live logs
   node bridge-cli.mjs bandit stats [--task-class <cls>]       Inspect Thompson Sampling Bandit arm stats
   node bridge-cli.mjs key rotate <keyId> [--grace-hours 24]   Zero-downtime dual-active API key rotation
   node bridge-cli.mjs preflight [--repo <path>]               Run Merge-Train concurrent worktree conflict preflight
-  node bridge-cli.mjs flywheel list                           List Failure-to-Eval-to-Bandit flywheel cases
+  node bridge-cli.mjs flywheel list | overnight               List flywheel cases or run overnight autonomous sweep
   node bridge-cli.mjs approvals                               List pending Writes, Plan Gates, Workflow Gates & Deliveries
   node bridge-cli.mjs autopilot list                          List Issue-to-PR Autopilot runs
   node bridge-cli.mjs autopilot --title "..." [--issue <ref>] [--repo <p>] [--skip-plan-gate]
@@ -208,6 +212,31 @@ async function runSubcommand() {
 
   if (subcommand === 'pareto') {
     const resp = await fetch(`${hubBase}/api/benchmarks/providers`, { headers: authHeaders() });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+    console.log(JSON.stringify(await resp.json(), null, 2));
+    return;
+  }
+
+  if (subcommand === 'quota') {
+    const action = positional[0] || 'list';
+    const url =
+      action === 'status'
+        ? `${hubBase}/api/finops/quotas/status${parsed.repo ? `?workspaceDir=${encodeURIComponent(parsed.repo)}` : ''}`
+        : `${hubBase}/api/finops/quotas`;
+    const resp = await fetch(url, { headers: authHeaders() });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+    console.log(JSON.stringify(await resp.json(), null, 2));
+    return;
+  }
+
+  if (subcommand === 'benchmark') {
+    const sub = positional[1] || positional[0] || 'leaderboard';
+    const isRun = sub === 'run';
+    const resp = await fetch(`${hubBase}${isRun ? '/api/benchmarks/repo/run' : '/api/benchmarks/repo/leaderboard'}`, {
+      method: isRun ? 'POST' : 'GET',
+      headers: authHeaders(isRun ? { 'Content-Type': 'application/json' } : {}),
+      ...(isRun ? { body: JSON.stringify({}) } : {}),
+    });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
     console.log(JSON.stringify(await resp.json(), null, 2));
     return;
@@ -463,6 +492,17 @@ async function runSubcommand() {
 
   if (subcommand === 'worker') {
     const action = positional[0] || 'list';
+    if (action === 'logs') {
+      const jobId = positional[1];
+      if (!jobId) throw new Error('Usage: node bridge-cli.mjs worker logs <jobId>');
+      const resp = await fetch(`${hubBase}/api/workers/jobs/${encodeURIComponent(jobId)}/logs/stream?format=json`, {
+        headers: authHeaders(),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data) throw new Error(`Worker logs HTTP ${resp.status}`);
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
     const url = action === 'jobs' ? `${hubBase}/api/workers/jobs` : `${hubBase}/api/workers`;
     const resp = await fetch(url, { headers: authHeaders() });
     const data = await resp.json().catch(() => null);
@@ -507,6 +547,18 @@ async function runSubcommand() {
   }
 
   if (subcommand === 'flywheel') {
+    const action = positional[0] || 'list';
+    if (action === 'overnight') {
+      const resp = await fetch(`${hubBase}/api/flywheel/overnight/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({}),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data) throw new Error(`Flywheel overnight HTTP ${resp.status}`);
+      console.log(JSON.stringify(data, null, 2));
+      return;
+    }
     const resp = await fetch(`${hubBase}/api/flywheel/cases`, { headers: authHeaders() });
     const data = await resp.json().catch(() => null);
     if (!resp.ok || !data) throw new Error(`Flywheel list HTTP ${resp.status}`);

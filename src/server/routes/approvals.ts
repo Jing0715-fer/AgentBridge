@@ -3,10 +3,13 @@ import { z } from 'zod';
 import type { AppContext } from '../app-context.js';
 import {
   VALID_CHATOPS_ACTIONS,
+  buildFeishuApprovalCard,
   buildPendingApprovals,
+  buildSlackApprovalBlocks,
   executeChatOpsAction,
   issueChatOpsActionToken,
   verifyAndConsumeChatOpsToken,
+  verifyChatOpsSignature,
   type ChatOpsActionKind,
 } from '../control-plane/chatops-approvals.js';
 
@@ -92,6 +95,90 @@ export function createApprovalRoutes(ctx: AppContext): Hono {
       return c.json({ ok: true, action, targetId, outcome });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : 'ChatOps 执行失败' }, 400);
+    }
+  });
+
+  // M49: Generate Slack Block Kit / Feishu Interactive Card payload for an approval
+  app.post('/api/approvals/chatops/card', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      platform?: 'slack' | 'feishu';
+      kind?: 'write' | 'plan_gate' | 'workflow_gate';
+      targetId?: string;
+      title?: string;
+      summary?: string;
+    };
+    if (!body.targetId?.trim()) return c.json({ ok: false, error: '缺少 targetId' }, 400);
+    const kind = body.kind || 'write';
+    const approveAction: ChatOpsActionKind =
+      kind === 'plan_gate' ? 'approve_plan' : kind === 'workflow_gate' ? 'approve_workflow' : 'approve_write';
+    const rejectAction: ChatOpsActionKind =
+      kind === 'plan_gate' ? 'reject_plan' : kind === 'workflow_gate' ? 'reject_workflow' : 'reject_write';
+    const approve = issueChatOpsActionToken(ctx.store, { action: approveAction, targetId: body.targetId });
+    const reject = issueChatOpsActionToken(ctx.store, { action: rejectAction, targetId: body.targetId });
+    const cardInput = {
+      kind,
+      targetId: body.targetId,
+      title: body.title || `Approval ${body.targetId}`,
+      summary: body.summary || '',
+      approveToken: approve.token,
+      rejectToken: reject.token,
+    };
+    const platform = body.platform === 'feishu' ? 'feishu' : 'slack';
+    const card = platform === 'feishu' ? buildFeishuApprovalCard(cardInput) : buildSlackApprovalBlocks(cardInput);
+    return c.json({ ok: true, platform, card, actionTokens: { approve: approve.token, reject: reject.token } }, 201);
+  });
+
+  // M49: IM ChatOps signed callback (Slack / Feishu)
+  app.post('/api/approvals/chatops/callback', async (c) => {
+    const rawBody = await c.req.text().catch(() => '');
+    const slackSig = c.req.header('x-slack-signature') || '';
+    const slackTs = c.req.header('x-slack-request-timestamp') || '';
+    const feishuSig = c.req.header('x-feishu-signature') || '';
+    const feishuTs = c.req.header('x-feishu-request-timestamp') || '';
+
+    const secret =
+      ctx.store.getMeta('chatops_signing_secret') ||
+      process.env.AGENTBRIDGE_CHATOPS_SECRET ||
+      ctx.store.getMeta('chatops_hmac_secret') ||
+      '';
+
+    if (slackSig || feishuSig) {
+      const platform = slackSig ? 'slack' : 'feishu';
+      const checkedSig = verifyChatOpsSignature({
+        platform,
+        secret,
+        timestamp: slackSig ? slackTs : feishuTs,
+        rawBody,
+        signature: slackSig || feishuSig,
+      });
+      if (!checkedSig.ok) {
+        return c.json({ ok: false, error: checkedSig.error }, 401);
+      }
+    }
+
+    let payload: { actionToken?: string; note?: string; actor?: string } = {};
+    try {
+      payload = rawBody ? (JSON.parse(rawBody) as { actionToken?: string; note?: string; actor?: string }) : {};
+    } catch {
+      return c.json({ ok: false, error: '无效的 JSON 回调载荷' }, 400);
+    }
+    const rawToken = String(payload.actionToken || '').trim();
+    if (!rawToken) return c.json({ ok: false, error: '缺少 actionToken' }, 400);
+
+    const verified = verifyAndConsumeChatOpsToken(ctx.store, rawToken);
+    if (!verified.ok) {
+      return c.json({ ok: false, error: verified.error }, verified.statusCode);
+    }
+    try {
+      const outcome = await executeChatOpsAction(ctx, {
+        action: verified.action,
+        targetId: verified.targetId,
+        note: payload.note,
+        actor: payload.actor || `chatops-im:${verified.tokenId}`,
+      });
+      return c.json({ ok: true, action: verified.action, targetId: verified.targetId, outcome });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : 'ChatOps 回调执行失败' }, 400);
     }
   });
 

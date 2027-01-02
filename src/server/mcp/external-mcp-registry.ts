@@ -270,7 +270,10 @@ export class ExternalMcpRegistry {
     const isError = Boolean(res.isError);
     const contentArr = Array.isArray(res.content) ? res.content : [];
     const text = contentArr
-      .map((item: any) => (item?.type === 'text' ? String(item.text || '') : JSON.stringify(item)))
+      .map((item: unknown) => {
+        const block = item as { type?: unknown; text?: unknown } | null;
+        return block?.type === 'text' ? String(block.text || '') : JSON.stringify(item);
+      })
       .join('\n')
       .slice(0, 12_000);
 

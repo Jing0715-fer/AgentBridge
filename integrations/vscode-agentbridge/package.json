@@ -2,7 +2,7 @@
   "name": "agentbridge-vscode",
   "displayName": "AgentBridge Approvals, Workers & Copilot",
   "description": "Review AgentBridge write proposals, monitor remote workers, and run governance preflight directly inside VS Code.",
-  "version": "4.8.0",
+  "version": "4.9.0",
   "publisher": "agentbridge",
   "engines": {
     "vscode": "^1.85.0"
@@ -39,6 +39,7 @@
     },
     "commands": [
       { "command": "agentbridge.refresh", "title": "AgentBridge: Refresh Approvals & Workers" },
+      { "command": "agentbridge.previewPendingDiff", "title": "AgentBridge: Preview Pending Write Diff" },
       { "command": "agentbridge.approveWrite", "title": "AgentBridge: Approve Write Proposal" },
       { "command": "agentbridge.rejectWrite", "title": "AgentBridge: Reject Write Proposal" },
       { "command": "agentbridge.triggerPreflight", "title": "AgentBridge: Run Merge-Train Preflight" }

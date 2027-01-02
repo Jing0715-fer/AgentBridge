@@ -1,10 +1,21 @@
-import { Suspense, lazy } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
+import { apiFetch } from '../api/client';
 
 const BanditStatsCard = lazy(() =>
   import('./BanditStatsCard').then((m) => ({ default: m.BanditStatsCard }))
 );
 
-interface CostAttributionData {
+interface WorkspaceQuotaStatus {
+  workspaceDir: string;
+  status: 'ok' | 'soft_degrade' | 'hard_blocked';
+  dailyUsd: number;
+  weeklyUsd: number;
+  dailyPct: number;
+  weeklyPct: number;
+  quota: { dailyUsdLimit: number; weeklyUsdLimit: number; softDegradePct: number } | null;
+}
+
+export interface CostAttributionData {
   totalTurns: number;
   totalTokens: number;
   totalEstimatedUsd: number;
@@ -12,7 +23,7 @@ interface CostAttributionData {
   bySession: Array<{ sessionId: string; title: string; turns: number; tokens: number; estimatedUsd: number }>;
 }
 
-interface CostTrendsData {
+export interface CostTrendsData {
   days: number;
   thresholdUsd: number;
   series: Array<{
@@ -38,6 +49,20 @@ export function FinOpsPanel({
   costAttr: CostAttributionData | null;
   costTrends: CostTrendsData | null;
 }) {
+  const [quotas, setQuotas] = useState<WorkspaceQuotaStatus[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void apiFetch<{ ok: boolean; statuses?: WorkspaceQuotaStatus[] }>('/api/finops/quotas')
+      .then((res) => {
+        if (active && Array.isArray(res.statuses)) setQuotas(res.statuses);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   if (!costAttr) return null;
 
   const series = costTrends?.series || [];
@@ -68,6 +93,28 @@ export function FinOpsPanel({
           导出 CSV
         </a>
       </div>
+
+      {/* M50: Workspace FinOps Quota Status Strip */}
+      {quotas.length > 0 && (
+        <div className="px-4 py-2 border-b border-line bg-surface/60 flex flex-wrap items-center gap-2 text-2xs">
+          <span className="font-medium text-fg-muted">工作区配额熔断:</span>
+          {quotas.slice(0, 4).map((q) => (
+            <span
+              key={q.workspaceDir}
+              className={`chip font-mono tabular-nums ${
+                q.status === 'hard_blocked'
+                  ? 'tone-danger'
+                  : q.status === 'soft_degrade'
+                    ? 'tone-warn'
+                    : 'tone-success'
+              }`}
+              title={`${q.workspaceDir} · 日 $${q.dailyUsd.toFixed(4)}/${q.quota?.dailyUsdLimit ?? '-'} · 周 $${q.weeklyUsd.toFixed(4)}/${q.quota?.weeklyUsdLimit ?? '-'}`}
+            >
+              {q.workspaceDir === '*' ? '全局默认' : q.workspaceDir.split(/[\\/]/).pop()} · {q.status} ({Math.max(q.dailyPct, q.weeklyPct)}%)
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* 14-day Lightweight SVG Cost Trend Bar */}
       {series.length > 0 && (

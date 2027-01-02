@@ -80,7 +80,7 @@ export function migrateLegacyDataIfNeeded(store: AgentBridgeStore): MigrationSum
   }
 
   const legacyState = fs.existsSync(stateFile)
-    ? safeJsonParse<Record<string, any> | null>(fs.readFileSync(stateFile, 'utf8'), null)
+    ? safeJsonParse<Record<string, unknown> | null>(fs.readFileSync(stateFile, 'utf8'), null)
     : null;
 
   let importedSessions = 0;
@@ -93,24 +93,25 @@ export function migrateLegacyDataIfNeeded(store: AgentBridgeStore): MigrationSum
     if (legacyState) {
       // Config
       if (legacyState.config && typeof legacyState.config === 'object') {
+        const lc = legacyState.config as Record<string, Record<string, unknown> | undefined>;
         const merged = HubConfigSchema.safeParse({
           ...store.getConfig(),
-          ...legacyState.config,
+          ...lc,
           writePolicy: {
             ...store.getConfig().writePolicy,
-            ...(legacyState.config.writePolicy || {}),
+            ...(lc.writePolicy || {}),
           },
           workbuddy: {
             ...store.getConfig().workbuddy,
-            ...(legacyState.config.workbuddy || {}),
+            ...(lc.workbuddy || {}),
           },
           codex: {
             ...store.getConfig().codex,
-            ...(legacyState.config.codex || {}),
+            ...(lc.codex || {}),
           },
           subscriptionSafe: {
             ...store.getConfig().subscriptionSafe,
-            ...(legacyState.config.subscriptionSafe || {}),
+            ...(lc.subscriptionSafe || {}),
           },
         });
         if (merged.success) {
@@ -296,9 +297,10 @@ export function migrateLegacyDataIfNeeded(store: AgentBridgeStore): MigrationSum
 
       // Messages from state.json (skip orphaned deleted-session test messages)
       const seenMsgIds = new Set<string>();
-      const importMessage = (m: any) => {
+      const importMessage = (rawM: unknown) => {
+        const m = rawM as Record<string, unknown> | null;
         if (!m?.id || seenMsgIds.has(String(m.id))) return;
-        if (isTestPollutionText(m.content)) {
+        if (isTestPollutionText(String(m.content || ''))) {
           scrubbedTestItems += 1;
           return;
         }
@@ -308,7 +310,8 @@ export function migrateLegacyDataIfNeeded(store: AgentBridgeStore): MigrationSum
           return;
         }
         seenMsgIds.add(String(m.id));
-        const deliveries: Delivery[] = (Array.isArray(m.deliveries) ? m.deliveries : []).map((d: any) => {
+        const deliveries: Delivery[] = (Array.isArray(m.deliveries) ? m.deliveries : []).map((rawD: unknown) => {
+          const d = (rawD && typeof rawD === 'object' ? rawD : {}) as Record<string, unknown>;
           const rawSt = String(d.status || 'delivered');
           const status =
             rawSt === 'thinking' || rawSt === 'pending' || rawSt === 'streaming'
@@ -337,7 +340,7 @@ export function migrateLegacyDataIfNeeded(store: AgentBridgeStore): MigrationSum
           hopCount: Math.max(0, Number(m.hopCount || 0)),
           roundNumber: m.roundNumber != null ? Number(m.roundNumber) : null,
           sourceTransport: String(m.sourceTransport || 'legacy'),
-          payload: m.payload && typeof m.payload === 'object' ? m.payload : null,
+          payload: m.payload && typeof m.payload === 'object' ? (m.payload as Record<string, unknown>) : null,
           deliveries,
           createdAt: String(m.createdAt || nowIso()),
         };
@@ -354,7 +357,7 @@ export function migrateLegacyDataIfNeeded(store: AgentBridgeStore): MigrationSum
         const lines = fs.readFileSync(historyFile, 'utf8').split(/\r?\n/);
         for (const line of lines) {
           if (!line.trim()) continue;
-          const rec = safeJsonParse<any>(line, null);
+          const rec = safeJsonParse<Record<string, unknown> | null>(line, null);
           if (rec && rec.recordType === 'message') {
             importMessage(rec);
           }

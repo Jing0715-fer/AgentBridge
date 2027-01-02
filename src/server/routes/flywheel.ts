@@ -6,6 +6,7 @@ import {
   promoteFailureToEvalCase,
   runFlywheelCandidateSweep,
 } from '../evals/flywheel-service.js';
+import { runOvernightFlywheelSweep } from '../evals/flywheel-scheduler.js';
 
 const PromoteSchema = z.object({
   snapshotId: z.string().min(1),
@@ -82,6 +83,27 @@ export function createFlywheelRoutes(ctx: AppContext): Hono {
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
     }
+  });
+
+  // M47: Overnight Autonomous Flywheel endpoints
+  app.post('/api/flywheel/overnight/run', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      lookbackHours?: number;
+      maxCases?: number;
+      maxBudgetUsd?: number;
+      candidateArms?: string[];
+      workspaceDir?: string;
+    };
+    const report = runOvernightFlywheelSweep(ctx, body);
+    return c.json({ ok: true, report }, 201);
+  });
+
+  app.get('/api/flywheel/overnight/reports', (c) => {
+    const limit = Number(c.req.query('limit') || '20');
+    return c.json({
+      ok: true,
+      reports: ctx.store.flywheel.listOvernightRuns(Number.isFinite(limit) ? limit : 20),
+    });
   });
 
   return app;

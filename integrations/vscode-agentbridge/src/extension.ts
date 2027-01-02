@@ -5,12 +5,15 @@ interface ApprovalItem {
   title: string;
   kind: string;
   status: string;
+  targetPath: string;
+  proposedContent: string;
 }
 
 interface WorkerNodeItem {
   id: string;
   name: string;
   status: string;
+  trustTier?: string;
   tags: string[];
 }
 
@@ -21,6 +24,21 @@ function getHubConfig(): { hubUrl: string; headers: Record<string, string> } {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
   return { hubUrl, headers };
+}
+
+/**
+ * M49: Virtual document provider for side-by-side inline diff preview of pending write proposals.
+ */
+class AgentBridgeDiffProvider implements vscode.TextDocumentContentProvider {
+  private readonly contents = new Map<string, string>();
+
+  setContent(key: string, text: string): void {
+    this.contents.set(key, text);
+  }
+
+  provideTextDocumentContent(uri: vscode.Uri): string {
+    return this.contents.get(uri.path) ?? '';
+  }
 }
 
 class ApprovalsTreeProvider implements vscode.TreeDataProvider<ApprovalItem> {
@@ -40,6 +58,11 @@ class ApprovalsTreeProvider implements vscode.TreeDataProvider<ApprovalItem> {
     const item = new vscode.TreeItem(element.title, vscode.TreeItemCollapsibleState.None);
     item.description = `${element.kind} · ${element.status}`;
     item.contextValue = 'agentbridgeApproval';
+    item.command = {
+      command: 'agentbridge.previewPendingDiff',
+      title: 'Preview Diff',
+      arguments: [element],
+    };
     return item;
   }
 
@@ -48,12 +71,22 @@ class ApprovalsTreeProvider implements vscode.TreeDataProvider<ApprovalItem> {
     try {
       const resp = await fetch(`${hubUrl}/api/writes?status=pending`, { headers });
       if (!resp.ok) return [];
-      const data = (await resp.json()) as { proposals?: Array<{ id: string; targetPath?: string; kind?: string; status?: string }> };
+      const data = (await resp.json()) as {
+        proposals?: Array<{
+          id: string;
+          targetPath?: string;
+          kind?: string;
+          status?: string;
+          content?: string;
+        }>;
+      };
       const items = (data.proposals || []).map((p) => ({
         id: p.id,
         title: p.targetPath || p.id,
         kind: p.kind || 'write',
         status: p.status || 'pending',
+        targetPath: p.targetPath || '',
+        proposedContent: p.content || '',
       }));
       this.lastCount = items.length;
       return items;
@@ -73,7 +106,8 @@ class WorkersTreeProvider implements vscode.TreeDataProvider<WorkerNodeItem> {
 
   getTreeItem(element: WorkerNodeItem): vscode.TreeItem {
     const item = new vscode.TreeItem(element.name, vscode.TreeItemCollapsibleState.None);
-    item.description = `${element.status}${element.tags.length > 0 ? ` [${element.tags.join(',')}]` : ''}`;
+    const tier = element.trustTier ? ` (${element.trustTier})` : '';
+    item.description = `${element.status}${tier}${element.tags.length > 0 ? ` [${element.tags.join(',')}]` : ''}`;
     return item;
   }
 
@@ -93,6 +127,7 @@ class WorkersTreeProvider implements vscode.TreeDataProvider<WorkerNodeItem> {
 export function activate(context: vscode.ExtensionContext): void {
   const approvalsProvider = new ApprovalsTreeProvider();
   const workersProvider = new WorkersTreeProvider();
+  const diffProvider = new AgentBridgeDiffProvider();
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   statusBar.command = 'agentbridge.refresh';
   statusBar.text = '$(shield) AgentBridge: ready';
@@ -119,12 +154,29 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     statusBar,
+    vscode.workspace.registerTextDocumentContentProvider('agentbridge-diff', diffProvider),
     vscode.window.registerTreeDataProvider('agentbridgeApprovals', approvalsProvider),
     vscode.window.registerTreeDataProvider('agentbridgeWorkers', workersProvider),
     vscode.commands.registerCommand('agentbridge.refresh', async () => {
       approvalsProvider.refresh();
       workersProvider.refresh();
       await syncStatusBar();
+    }),
+    vscode.commands.registerCommand('agentbridge.previewPendingDiff', async (item?: unknown) => {
+      const target = item as ApprovalItem | undefined;
+      if (!target?.id) return;
+      const virtualKey = `/${target.id}-proposed`;
+      diffProvider.setContent(virtualKey, target.proposedContent || `// Proposal ${target.id}\n`);
+      const proposedUri = vscode.Uri.parse(`agentbridge-diff:${virtualKey}`);
+      const originalUri = target.targetPath
+        ? vscode.Uri.file(target.targetPath)
+        : vscode.Uri.parse(`agentbridge-diff:/${target.id}-empty`);
+      await vscode.commands.executeCommand(
+        'vscode.diff',
+        originalUri,
+        proposedUri,
+        `AgentBridge Proposal: ${target.title}`
+      );
     }),
     vscode.commands.registerCommand('agentbridge.approveWrite', async (item?: unknown) => {
       const target = item as ApprovalItem | undefined;

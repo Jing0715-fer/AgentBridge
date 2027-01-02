@@ -3,10 +3,11 @@ import { dispatchOutboundEvent } from '../control-plane/outbound-webhook.js';
 import type { ActiveTurnRegistry } from '../runners/process-runner.js';
 import type { SseBroker } from '../sse/broker.js';
 import type { AgentBridgeStore } from '../storage/db.js';
+import { evaluateWorkspaceQuota } from '../telemetry/finops-breaker.js';
 import { evaluateSessionBudget, recommendParetoProvider } from '../telemetry/metrics-budget.js';
 import { nowIso, uid } from '../utils/ids.js';
 import type { AutoVerifyController } from './auto-verify-controller.js';
-import { createSessionCheckpoint, resumeSessionFromCheckpoint } from './checkpoint.js';
+import { createSessionCheckpoint } from './checkpoint.js';
 import { buildSessionDigest } from './digest-adr.js';
 import { harvestSubSessionToParent } from './subsession-manager.js';
 import { parseOrchestrationDirectives } from './directive-parser.js';
@@ -21,6 +22,7 @@ import {
 import { recordStateTransition } from './state-machine.js';
 import type { SteeringController } from './steering-controller.js';
 import type { OrchestrationStrategy } from './strategies/types.js';
+import { handleAgentTurnFailure } from './turn-failure-handler.js';
 import { executeTurnAutoVerifyGate } from './turn-verify-executor.js';
 
 export { selectConflictFreeTaskWave };
@@ -159,6 +161,35 @@ export class SessionTurnRunner {
         sessionId: sess.id,
         senderId: 'you',
         content: `[预算硬熔断 · 已自动暂停]\n${detail}\n如需继续，请在会话配置中调高预算上限后点击恢复。`,
+        sourceTransport: 'system-banner',
+        bypassRateLimit: true,
+      });
+      return;
+    }
+
+    // M50: Workspace-level FinOps Hard Breaker
+    const wsQuota = evaluateWorkspaceQuota(store, sess.workspaceDir || '*');
+    if (wsQuota.status === 'hard_blocked') {
+      this.clearSessionTimers(sess.id);
+      recordStateTransition(store, sess, 'paused', 'workspace_quota_exceeded');
+      sess.status = 'paused';
+      sess.stepOnly = false;
+      sess.turnEpoch += 1;
+      sess.updatedAt = nowIso();
+      store.upsertSession(sess);
+      sse.broadcast('workspace_quota_exceeded', { sessionId: sess.id, decision: wsQuota, at: nowIso() });
+      sse.broadcast('session_updated', sess);
+      store.security.recordAuditEntry({
+        actorId: 'finops-breaker',
+        eventType: 'finops.workspace_hard_blocked',
+        targetId: sess.id,
+        detail: { workspaceDir: wsQuota.workspaceDir, dailyUsd: wsQuota.dailyUsd, weeklyUsd: wsQuota.weeklyUsd, reason: wsQuota.reason },
+      });
+      createAndRouteMessage({
+        channelId: sess.channelId,
+        sessionId: sess.id,
+        senderId: 'you',
+        content: `[工作区 FinOps 硬熔断 · 已自动暂停]\n${wsQuota.reason}\n请通过 PUT /api/finops/quotas 调高工作区配额后再恢复。`,
         sourceTransport: 'system-banner',
         bypassRateLimit: true,
       });
@@ -530,106 +561,21 @@ export class SessionTurnRunner {
   }
 
   onAgentTurnFailure(sessionId: string | null, failedAgentId: string, errorMsg: string, expectedEpoch?: number): void {
-    const { store, sse } = this.deps;
-    if (!sessionId) return;
-    const sess = store.getSession(sessionId);
-    if (!sess) return;
-    if (expectedEpoch !== undefined && sess.turnEpoch !== expectedEpoch) return;
-
-    if (sess.activeBlindBatch) {
-      const batch = sess.activeBlindBatch;
-      if (batch.expected.includes(failedAgentId) && !batch.failed.includes(failedAgentId)) {
-        batch.failed.push(failedAgentId);
-        if (batch.kind === 'task_dag' && batch.taskMap?.[failedAgentId]) {
-          const tk = store.getSessionTask(sess.id, batch.taskMap[failedAgentId]!);
-          if (tk) {
-            store.upsertSessionTask({
-              ...tk,
-              status: 'failed',
-              resultSummary: errorMsg.slice(0, 240),
-              updatedAt: nowIso(),
-            });
-            sse.broadcast('tasks_updated', { sessionId: sess.id, tasks: store.listSessionTasks(sess.id) });
-          }
-        }
-      }
-      if (new Set([...batch.received, ...batch.failed]).size >= batch.expected.length) {
-        this.completeBlindBatch(sess, sess.turnEpoch);
-      } else {
-        sess.updatedAt = nowIso();
-        store.upsertSession(sess);
-        sse.broadcast('session_updated', sess);
-      }
-      return;
-    }
-
-    if (sess.status !== 'waiting_agent' && sess.status !== 'running') return;
-    if (sess.currentSpeaker && sess.currentSpeaker !== failedAgentId) return;
-
-    const failedTask = store
-      .listSessionTasks(sess.id)
-      .find((t) => t.status === 'running' && t.ownerAgent === failedAgentId);
-    if (failedTask) {
-      store.upsertSessionTask({
-        ...failedTask,
-        status: 'failed',
-        resultSummary: errorMsg.slice(0, 240),
-        updatedAt: nowIso(),
-      });
-      sse.broadcast('tasks_updated', { sessionId: sess.id, tasks: store.listSessionTasks(sess.id) });
-    }
-
-    sess.consecutiveErrors += 1;
-    const maxFailures = sess.budgetPolicy?.maxConsecutiveFailures ?? 3;
-    if (sess.consecutiveErrors >= maxFailures || sess.stepOnly) {
-      const canAutoHeal =
-        !sess.stepOnly &&
-        sess.consecutiveErrors >= maxFailures &&
-        this.failoverAttemptedEpoch.get(sess.id) !== sess.turnEpoch;
-      if (canAutoHeal) {
-        const altParticipants = sess.participants.filter((p) => p !== 'you' && p !== failedAgentId);
-        if (altParticipants.length > 0) {
-          const altSpeaker = this.pickParetoSpeaker(altParticipants) || altParticipants[0]!;
-          const restored = resumeSessionFromCheckpoint(store, sess.id);
-          const nextEpoch = sess.turnEpoch + 1;
-          this.failoverAttemptedEpoch.set(sess.id, nextEpoch);
-          sess.status = 'running';
-          sess.consecutiveErrors = 0;
-          sess.turnEpoch = nextEpoch;
-          sess.currentSpeaker = altSpeaker;
-          this.saveAndBroadcast(sess);
-          const tr = store.addTrace({
-            level: 'warn',
-            sessionId: sess.id,
-            messageId: null,
-            senderId: 'self-heal',
-            targetId: altSpeaker,
-            summary: `自愈降级：@${failedAgentId} 连续失败 ${maxFailures} 次，已${restored ? `回滚检查点 ${restored.checkpoint.id} 并` : ''}切换至备选 @${altSpeaker}`,
-          });
-          sse.broadcast('trace', tr);
-          this.scheduleNextTurn(sess.id, sess.turnEpoch, 500, altSpeaker);
-          return;
-        }
-      }
-
-      recordStateTransition(store, sess, 'paused', `因 @${failedAgentId} 连续失败/单步失败暂停：${errorMsg.slice(0, 100)}`);
-      sess.status = 'paused';
-      sess.stepOnly = false;
-      sess.updatedAt = nowIso();
-      store.upsertSession(sess);
-      sse.broadcast('session_updated', sess);
-      return;
-    }
-
-    sess.currentRound += 1;
-    if (sess.currentRound >= sess.maxRounds) {
-      this.finalizeSession(sess, `达到轮数上限 (末尾 @${failedAgentId} 失败)`);
-      return;
-    }
-    sess.status = 'running';
-    sess.updatedAt = nowIso();
-    store.upsertSession(sess);
-    sse.broadcast('session_updated', sess);
-    this.scheduleNextTurn(sess.id, sess.turnEpoch);
+    handleAgentTurnFailure(
+      {
+        store: this.deps.store,
+        sse: this.deps.sse,
+        failoverAttemptedEpoch: this.failoverAttemptedEpoch,
+        pickParetoSpeaker: (cands) => this.pickParetoSpeaker(cands),
+        saveAndBroadcast: (s) => this.saveAndBroadcast(s),
+        completeBlindBatch: (s, ep) => this.completeBlindBatch(s, ep),
+        scheduleNextTurn: (sid, ep, delay, spk) => this.scheduleNextTurn(sid, ep, delay, spk),
+        finalizeSession: (s, reason) => this.finalizeSession(s, reason),
+      },
+      sessionId,
+      failedAgentId,
+      errorMsg,
+      expectedEpoch
+    );
   }
 }

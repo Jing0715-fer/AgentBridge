@@ -27,13 +27,35 @@ interface FlywheelPayload {
 export function FlywheelCard() {
   const [data, setData] = useState<FlywheelPayload | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [overnightDigest, setOvernightDigest] = useState<string | null>(null);
+  const [runningOvernight, setRunningOvernight] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const res = await apiFetch<FlywheelPayload>('/api/flywheel/cases');
+      const [res, rep] = await Promise.all([
+        apiFetch<FlywheelPayload>('/api/flywheel/cases'),
+        apiFetch<{ ok: boolean; reports?: Array<{ digestMarkdown: string }> }>('/api/flywheel/overnight/reports?limit=1').catch(() => null),
+      ]);
       setData(res);
+      if (rep?.reports?.[0]?.digestMarkdown) {
+        setOvernightDigest(rep.reports[0].digestMarkdown);
+      }
     } catch {}
   }, []);
+
+  const runOvernight = async () => {
+    setRunningOvernight(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; report?: { digestMarkdown: string } }>('/api/flywheel/overnight/run', {
+        method: 'POST',
+        body: JSON.stringify({ lookbackHours: 24, maxCases: 10, maxBudgetUsd: 1.0 }),
+      });
+      if (res.report?.digestMarkdown) setOvernightDigest(res.report.digestMarkdown);
+      await load();
+    } finally {
+      setRunningOvernight(false);
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -72,10 +94,25 @@ export function FlywheelCard() {
           <Sparkles className="w-3.5 h-3.5 text-accent-text" />
           <span>Failure-to-Eval-to-Bandit 自愈飞轮</span>
         </div>
-        <button type="button" onClick={() => void load()} className="btn btn-secondary h-6 px-2 text-[11px]">
-          <RefreshCw className="w-3 h-3" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={runningOvernight}
+            onClick={() => void runOvernight()}
+            className="btn btn-primary h-6 px-2 text-[11px]"
+          >
+            {runningOvernight ? '巡检中...' : '夜间巡检'}
+          </button>
+          <button type="button" onClick={() => void load()} className="btn btn-secondary h-6 px-2 text-[11px]">
+            <RefreshCw className="w-3 h-3" />
+          </button>
+        </div>
       </div>
+      {overnightDigest && (
+        <pre className="rounded-lg bg-elevated/70 px-2.5 py-2 text-[10px] text-fg-muted whitespace-pre-wrap font-mono leading-relaxed">
+          {overnightDigest}
+        </pre>
+      )}
       {data && (
         <div className="grid grid-cols-4 gap-2 text-center">
           {[

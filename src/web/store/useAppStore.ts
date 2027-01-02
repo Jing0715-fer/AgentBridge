@@ -45,6 +45,16 @@ export interface ConfirmOptions {
   onConfirm: () => Promise<void> | void;
 }
 
+export interface ArenaBranchStats {
+  status: string;
+  rounds: number;
+  maxRounds: number;
+  agentReplies: number;
+  totalDurationMs: number;
+  verificationPassed: number;
+  verificationTotal: number;
+}
+
 export interface ArenaComparisonItem {
   id: string;
   sourceSessionId: string;
@@ -57,8 +67,8 @@ export interface ArenaComparisonItem {
   notes: string;
   createdAt: string;
   updatedAt: string;
-  statsA: any;
-  statsB: any;
+  statsA: ArenaBranchStats | null;
+  statsB: ArenaBranchStats | null;
 }
 
 interface AppState {
@@ -230,7 +240,33 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshState: async () => {
-    const data = await apiFetch<any>('/api/state');
+    const data = await apiFetch<
+      Partial<
+        Pick<
+          AppState,
+          | 'bootId'
+          | 'config'
+          | 'channels'
+          | 'sessions'
+          | 'agents'
+          | 'messages'
+          | 'arenas'
+          | 'watchdogs'
+          | 'registeredWorkspaces'
+          | 'triggerRules'
+          | 'controlPlaneEvents'
+          | 'deliveryRecords'
+          | 'traces'
+          | 'behaviors'
+          | 'activeTurns'
+          | 'promptTemplates'
+        >
+      > & {
+        writeProposals?: WriteProposal[];
+        pendingWrites?: WriteProposal[];
+        decisionLedger?: LedgerEntry[];
+      }
+    >('/api/state');
     set((prev) => {
       const sessions: Session[] = Array.isArray(data.sessions) ? data.sessions : [];
       const activeStillExists = prev.activeSessionId && sessions.some((s) => s.id === prev.activeSessionId);

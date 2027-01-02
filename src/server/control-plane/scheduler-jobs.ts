@@ -91,6 +91,16 @@ export const SCHEDULE_PRESETS: SchedulePreset[] = [
     description: '每日 09:00 汇总 Governance Doctor 体检与 7 日 FinOps 成本异常并推送告警',
     payload: { days: 7, dailyUsdThreshold: 2.0 },
   },
+  {
+    id: 'preset-flywheel-overnight',
+    name: 'Overnight Autonomous Flywheel',
+    jobType: 'flywheel.overnight',
+    scheduleKind: 'cron',
+    cronExpr: '0 2 * * *',
+    misfirePolicy: 'skip',
+    description: '每日 02:00 自动扫描近 24h 失败 Turn 快照、配额护栏下批量回放寻优、回灌 Bandit 并沉淀避坑记忆',
+    payload: { lookbackHours: 24, maxCases: 10, maxBudgetUsd: 1.0 },
+  },
 ];
 
 async function runBackupVerify(deps: SchedulerJobDeps, job: ScheduledJob): Promise<JobExecResult> {

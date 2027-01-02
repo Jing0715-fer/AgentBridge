@@ -8,7 +8,8 @@ export type ScheduledJobType =
   | 'ops.doctor_digest'
   | 'session.run'
   | 'workflow.run'
-  | 'eval.run';
+  | 'eval.run'
+  | 'flywheel.overnight';
 
 export type ScheduleKind = 'cron' | 'interval';
 export type MisfirePolicy = 'skip' | 'run_once';

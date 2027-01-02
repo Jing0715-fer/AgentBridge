@@ -38,6 +38,21 @@ export interface FlywheelSummary {
   crystallizedMemories: number;
 }
 
+export interface OvernightFlywheelRun {
+  id: string;
+  lookbackHours: number;
+  maxCases: number;
+  maxBudgetUsd: number;
+  scannedFailures: number;
+  promotedCount: number;
+  sweptCount: number;
+  crystallizedCount: number;
+  estimatedUsd: number;
+  stoppedByQuota: boolean;
+  digestMarkdown: string;
+  createdAt: string;
+}
+
 export class FlywheelRepo {
   constructor(private readonly db: DatabaseSync) {
     this.db.exec(`
@@ -59,6 +74,21 @@ export class FlywheelRepo {
         updated_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_flywheel_status ON flywheel_cases(status, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS flywheel_overnight_runs (
+        id TEXT PRIMARY KEY,
+        lookback_hours INTEGER NOT NULL DEFAULT 24,
+        max_cases INTEGER NOT NULL DEFAULT 10,
+        max_budget_usd REAL NOT NULL DEFAULT 1.0,
+        scanned_failures INTEGER NOT NULL DEFAULT 0,
+        promoted_count INTEGER NOT NULL DEFAULT 0,
+        swept_count INTEGER NOT NULL DEFAULT 0,
+        crystallized_count INTEGER NOT NULL DEFAULT 0,
+        estimated_usd REAL NOT NULL DEFAULT 0,
+        stopped_by_quota INTEGER NOT NULL DEFAULT 0,
+        digest_markdown TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
     `);
   }
 
@@ -185,5 +215,53 @@ export class FlywheelRepo {
       banditUpdates: cases.filter((c) => c.banditUpdated).length,
       crystallizedMemories: cases.filter((c) => Boolean(c.memoryEntryId)).length,
     };
+  }
+
+  recordOvernightRun(input: Omit<OvernightFlywheelRun, 'id' | 'createdAt'>): OvernightFlywheelRun {
+    const id = uid('fwo');
+    const createdAt = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO flywheel_overnight_runs (
+          id, lookback_hours, max_cases, max_budget_usd, scanned_failures,
+          promoted_count, swept_count, crystallized_count, estimated_usd,
+          stopped_by_quota, digest_markdown, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.lookbackHours,
+        input.maxCases,
+        Number(input.maxBudgetUsd.toFixed(4)),
+        input.scannedFailures,
+        input.promotedCount,
+        input.sweptCount,
+        input.crystallizedCount,
+        Number(input.estimatedUsd.toFixed(4)),
+        input.stoppedByQuota ? 1 : 0,
+        input.digestMarkdown,
+        createdAt
+      );
+    return { id, ...input, createdAt };
+  }
+
+  listOvernightRuns(limit = 20): OvernightFlywheelRun[] {
+    const rows = this.db
+      .prepare('SELECT * FROM flywheel_overnight_runs ORDER BY created_at DESC LIMIT ?')
+      .all(Math.max(1, Math.min(100, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      lookbackHours: Number(r.lookback_hours ?? 24),
+      maxCases: Number(r.max_cases ?? 10),
+      maxBudgetUsd: Number(r.max_budget_usd ?? 1.0),
+      scannedFailures: Number(r.scanned_failures ?? 0),
+      promotedCount: Number(r.promoted_count ?? 0),
+      sweptCount: Number(r.swept_count ?? 0),
+      crystallizedCount: Number(r.crystallized_count ?? 0),
+      estimatedUsd: Number(r.estimated_usd ?? 0),
+      stoppedByQuota: Boolean(r.stopped_by_quota),
+      digestMarkdown: String(r.digest_markdown || ''),
+      createdAt: String(r.created_at),
+    }));
   }
 }

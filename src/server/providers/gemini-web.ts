@@ -80,7 +80,7 @@ export class GeminiWebProvider implements AgentProvider {
     return h;
   }
 
-  async fetchRemoteStatus(signal?: AbortSignal): Promise<{ online: boolean; data?: any; error?: string }> {
+  async fetchRemoteStatus(signal?: AbortSignal): Promise<{ online: boolean; data?: Record<string, unknown>; error?: string }> {
     const { signal: combined, cleanup } = combineSignals(3500, signal);
     try {
       const resp = await fetch(`${this.url}/api/status`, { headers: this.headers(), signal: combined });
@@ -296,7 +296,22 @@ export class GeminiWebProvider implements AgentProvider {
     return p;
   }
 
-  private async postRoomMessage(roomId: string, text: string, ctx: ProviderTurnContext): Promise<{ notFound: boolean; data?: any }> {
+  private async postRoomMessage(
+    roomId: string,
+    text: string,
+    ctx: ProviderTurnContext
+  ): Promise<{
+    notFound: boolean;
+    data?: {
+      reply?: {
+        text?: string;
+        images?: Array<{ path?: string; url?: string; name?: string }>;
+        seq?: number;
+      };
+      text?: string;
+      error?: string;
+    };
+  }> {
     const { signal, cleanup } = combineSignals(ctx.timeoutMs ?? 180_000, ctx.signal);
     try {
       const resp = await fetch(`${this.url}/api/rooms/${encodeURIComponent(roomId)}/messages`, {
@@ -363,7 +378,7 @@ export class GeminiWebProvider implements AgentProvider {
 
       const reply = postRes.data?.reply;
       const text = typeof reply?.text === 'string' ? reply.text.trim() : '';
-      if (!text) {
+      if (!reply || !text) {
         throw new Error('Gemini Web MCP 返回空回复');
       }
 

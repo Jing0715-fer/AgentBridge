@@ -25,6 +25,7 @@ export default defineConfig({
           'vendor-react': ['react', 'react-dom', 'zustand'],
           'vendor-markdown': ['marked', 'dompurify', 'highlight.js'],
           'vendor-icons': ['lucide-react'],
+          'vendor-zod': ['zod'],
         },
       },
     },

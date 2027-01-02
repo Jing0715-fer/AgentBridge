@@ -35,10 +35,34 @@ export interface ParsedGitHubWebhook {
   reason?: string;
 }
 
+interface GitHubWebhookPayload {
+  action?: string;
+  repository?: { full_name?: string };
+  pull_request?: { number?: number; head?: { ref?: string; sha?: string } };
+  comment?: { path?: string; line?: number; body?: string; user?: { login?: string } };
+  check_run?: {
+    conclusion?: string;
+    name?: string;
+    head_sha?: string;
+    check_suite?: { head_branch?: string };
+    output?: { summary?: string; title?: string; text?: string };
+  };
+  workflow_run?: { conclusion?: string; name?: string; head_branch?: string; head_sha?: string; html_url?: string };
+  label?: { name?: string };
+  issue?: {
+    number?: number;
+    title?: string;
+    body?: string;
+    html_url?: string;
+    user?: { login?: string };
+    labels?: Array<{ name?: string }>;
+  };
+}
+
 export function parseGitHubWebhookPayload(
   eventType: string,
   deliveryId: string,
-  payload: Record<string, any>
+  payload: GitHubWebhookPayload
 ): ParsedGitHubWebhook {
   const repoFullName = String(payload?.repository?.full_name || '');
 
@@ -137,7 +161,7 @@ export function parseGitHubWebhookPayload(
     const targetLabel = (process.env.AGENT_BRIDGE_AUTOPILOT_LABEL || 'agentbridge').trim().toLowerCase();
     const addedLabel = String(payload?.label?.name || '').trim();
     const allLabels: string[] = Array.isArray(payload?.issue?.labels)
-      ? payload.issue.labels.map((l: any) => String(l?.name || '').trim()).filter(Boolean)
+      ? payload.issue.labels.map((l) => String(l?.name || '').trim()).filter(Boolean)
       : [];
     const matched = addedLabel.toLowerCase() === targetLabel || allLabels.some((l) => l.toLowerCase() === targetLabel);
     if (!matched) {
