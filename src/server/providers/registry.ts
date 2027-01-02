@@ -8,6 +8,21 @@ export class ProviderRegistry {
     this.providers.set(provider.id, provider);
   }
 
+  unregister(id: string): boolean {
+    return this.providers.delete(id);
+  }
+
+  unregisterWhere(predicate: (id: string) => boolean): number {
+    let removed = 0;
+    for (const id of Array.from(this.providers.keys())) {
+      if (predicate(id)) {
+        this.providers.delete(id);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
   get(id: string): AgentProvider | null {
     return this.providers.get(id) ?? null;
   }

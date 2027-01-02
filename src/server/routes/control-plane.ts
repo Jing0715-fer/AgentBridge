@@ -17,7 +17,9 @@ import {
   replayOutboundDelivery,
   type OutboundEventType,
 } from '../control-plane/outbound-webhook.js';
+import { handlePrCommentCopilot } from '../control-plane/pr-comment-copilot.js';
 import { resolveRepoBlastRadiusPolicy } from '../control-plane/workspace-profile.js';
+import { launchIssueAutopilot } from '../git/issue-autopilot.js';
 import { evaluateBlastRadius } from '../orchestrator/blast-radius-guard.js';
 import { buildDeliveryAttestation } from '../orchestrator/delivery-attestation.js';
 import { nowIso, uid } from '../utils/ids.js';
@@ -237,6 +239,29 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
       return c.json({ ok: true, matched: true, deliveryId, sessionId: target.id, messageId: msg.id }, 201);
     }
 
+    if (parsed.kind === 'issue_labeled' && parsed.issue) {
+      const explicitRepo = c.req.query('repoDir') || undefined;
+      const wsMatch = ctx.controlPlane.listWorkspaces().find((w) =>
+        parsed.repoFullName ? w.repoDir.toLowerCase().includes(parsed.repoFullName.split('/').pop()!.toLowerCase()) : false
+      );
+      try {
+        const res = await launchIssueAutopilot(ctx, {
+          source: 'github_webhook',
+          issueNumber: parsed.issue.number,
+          issueUrl: parsed.issue.url || undefined,
+          title: parsed.issue.title,
+          body: parsed.issue.body,
+          labels: parsed.issue.labels,
+          repoDir: explicitRepo || wsMatch?.repoDir,
+          dedupeKey: `gh_issue_${parsed.repoFullName || 'repo'}_${parsed.issue.number}`,
+          autoStart: c.req.query('autoStart') !== 'false',
+        });
+        return c.json({ ok: true, kind: 'issue_labeled', deliveryId, ...res }, res.deduplicated ? 200 : 201);
+      } catch (err) {
+        return c.json({ error: err instanceof Error ? err.message : 'Issue Autopilot 触发失败' }, 400);
+      }
+    }
+
     if (parsed.kind === 'ci_failure' && parsed.controlPlaneEvent) {
       const result = await ctx.controlPlane.ingestEvent(parsed.controlPlaneEvent);
       return c.json({ ok: true, deliveryId, ...result }, result.triggered ? 201 : 200);
@@ -409,6 +434,43 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
     }
+  });
+
+  // v4.6 M34: GitHub PR Comment Bidirectional Copilot
+  app.post('/api/control-plane/pr-copilot/comment', async (c) => {
+    const rawText = await c.req.text();
+    const secret = process.env.GITHUB_WEBHOOK_SECRET || '';
+    if (secret) {
+      const sig = c.req.header('x-hub-signature-256');
+      if (!verifyGitHubWebhookSignature(rawText, sig, secret)) {
+        return c.json({ error: 'Invalid GitHub webhook signature' }, 401);
+      }
+    }
+    const payload = JSON.parse(rawText || '{}') as {
+      issue?: { number?: number; pull_request?: unknown };
+      comment?: { body?: string; user?: { login?: string }; author_association?: string };
+      repository?: { full_name?: string };
+      prNumber?: number;
+      authorLogin?: string;
+      authorAssociation?: string;
+      commentBody?: string;
+    };
+    const prNumber = Number(payload.prNumber ?? payload.issue?.number ?? 0);
+    const commentBody = String(payload.commentBody ?? payload.comment?.body ?? '');
+    const authorLogin = String(payload.authorLogin ?? payload.comment?.user?.login ?? '');
+    const authorAssociation = String(payload.authorAssociation ?? payload.comment?.author_association ?? '');
+    if (!prNumber || !commentBody) {
+      return c.json({ error: '缺少 PR 编号或评论内容' }, 400);
+    }
+    const res = await handlePrCommentCopilot(ctx, {
+      deliveryId: c.req.header('x-github-delivery') || undefined,
+      authorLogin,
+      authorAssociation,
+      prNumber,
+      commentBody,
+      repoFullName: payload.repository?.full_name,
+    });
+    return c.json(res, res.statusCode);
   });
 
   // Control Plane Token Rotation (immediately invalidates prior abcp_ token)

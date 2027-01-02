@@ -72,6 +72,9 @@ export class SessionsRepo {
         : null,
       requirePlanApproval: Boolean(r.require_plan_approval),
       pendingPlan: parsedPending && parsedPending.success ? parsedPending.data : null,
+      parentSessionId: r.parent_session_id ? String(r.parent_session_id) : null,
+      depth: Number(r.depth || 0),
+      allowAutoSpawnSubsessions: r.allow_auto_spawn === undefined || r.allow_auto_spawn === null ? true : Boolean(r.allow_auto_spawn),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     };
@@ -81,6 +84,13 @@ export class SessionsRepo {
     const rows = this.db.prepare('SELECT * FROM sessions ORDER BY updated_at DESC').all() as Array<
       Record<string, unknown>
     >;
+    return rows.map((r) => this.mapSessionRow(r));
+  }
+
+  listChildSessions(parentSessionId: string): Session[] {
+    const rows = this.db
+      .prepare('SELECT * FROM sessions WHERE parent_session_id = ? ORDER BY created_at ASC')
+      .all(parentSessionId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapSessionRow(r));
   }
 
@@ -104,8 +114,8 @@ export class SessionsRepo {
           agent_cursors_json, active_blind_batch_json, last_auto_verify_fingerprint,
           forked_from_session_id, forked_at_message_id, digest_json,
           isolation_mode, worktree_json, budget_policy_json, visual_verify_json,
-          require_plan_approval, pending_plan_json, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          require_plan_approval, pending_plan_json, parent_session_id, depth, allow_auto_spawn, created_at, updated_at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           auto_title = excluded.auto_title,
@@ -148,6 +158,9 @@ export class SessionsRepo {
           visual_verify_json = excluded.visual_verify_json,
           require_plan_approval = excluded.require_plan_approval,
           pending_plan_json = excluded.pending_plan_json,
+          parent_session_id = excluded.parent_session_id,
+          depth = excluded.depth,
+          allow_auto_spawn = excluded.allow_auto_spawn,
           updated_at = excluded.updated_at`
       )
       .run(
@@ -193,6 +206,9 @@ export class SessionsRepo {
         s.visualVerify ? JSON.stringify(VisualVerifyConfigSchema.parse(s.visualVerify)) : null,
         s.requirePlanApproval ? 1 : 0,
         pendingPlan ? JSON.stringify(pendingPlan) : null,
+        s.parentSessionId ?? null,
+        Number(s.depth ?? 0),
+        s.allowAutoSpawnSubsessions === false ? 0 : 1,
         s.createdAt,
         s.updatedAt
       );

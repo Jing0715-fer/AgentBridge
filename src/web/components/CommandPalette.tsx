@@ -2,8 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Bot,
+  CalendarClock,
   FileDiff,
+  FlaskConical,
   History,
+  KeyRound,
+  Layers,
   MessageSquare,
   Moon,
   Plus,
@@ -14,7 +18,9 @@ import {
   Sparkles,
   Sun,
   Swords,
+  Workflow,
 } from 'lucide-react';
+import { apiFetch } from '@web/api/client';
 import { useAppStore } from '@web/store/useAppStore';
 
 interface CommandItem {
@@ -40,6 +46,10 @@ export function CommandPalette() {
 
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [dynSkills, setDynSkills] = useState<Array<{ id: string; name: string }>>([]);
+  const [dynWorkflows, setDynWorkflows] = useState<Array<{ id: string; name: string }>>([]);
+  const [dynEvals, setDynEvals] = useState<Array<{ id: string; name: string }>>([]);
+  const [dynSchedules, setDynSchedules] = useState<Array<{ id: string; name: string; jobType: string }>>([]);
 
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
@@ -55,10 +65,20 @@ export function CommandPalette() {
   }, [open, setOpen]);
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      setSelectedIdx(0);
-    }
+    if (!open) return;
+    setQuery('');
+    setSelectedIdx(0);
+    Promise.all([
+      apiFetch<{ skills?: Array<{ id: string; name: string }> }>('/api/skills').catch(() => null),
+      apiFetch<{ workflows?: Array<{ id: string; name: string }> }>('/api/workflows').catch(() => null),
+      apiFetch<{ suites?: Array<{ id: string; name: string }> }>('/api/evals/suites').catch(() => null),
+      apiFetch<{ schedules?: Array<{ id: string; name: string; jobType: string }> }>('/api/control-plane/schedules').catch(() => null),
+    ]).then(([sk, wf, ev, sc]) => {
+      if (sk?.skills) setDynSkills(sk.skills.slice(0, 12));
+      if (wf?.workflows) setDynWorkflows(wf.workflows.slice(0, 10));
+      if (ev?.suites) setDynEvals(ev.suites.slice(0, 8));
+      if (sc?.schedules) setDynSchedules(sc.schedules.slice(0, 8));
+    });
   }, [open]);
 
   const items = useMemo<CommandItem[]>(() => {
@@ -82,7 +102,24 @@ export function CommandPalette() {
         id: 'act-settings',
         group: '快捷操作',
         label: '打开系统与安全设置',
+        hint: '权限 / 模型池 / DLP / API Keys',
         icon: <Settings className="w-4 h-4" />,
+        run: () => setSettingsOpen(true),
+      },
+      {
+        id: 'act-model-pool',
+        group: '快捷操作',
+        label: '多模型路由池与虚拟 @agent 配置',
+        hint: 'Ollama / DeepSeek / Vision',
+        icon: <Layers className="w-4 h-4" />,
+        run: () => setSettingsOpen(true),
+      },
+      {
+        id: 'act-security-dlp',
+        group: '快捷操作',
+        label: 'DLP 防泄密脱敏与 Scoped API Keys',
+        hint: '安全策略与令牌管理',
+        icon: <KeyRound className="w-4 h-4" />,
         run: () => setSettingsOpen(true),
       },
       {
@@ -152,12 +189,52 @@ export function CommandPalette() {
       run: () => setActiveSessionId(s.id),
     }));
 
-    const all = [...actions, ...sessItems];
+    const skillItems: CommandItem[] = dynSkills.map((sk) => ({
+      id: `skill-${sk.id}`,
+      group: '项目 Skills',
+      label: `/${sk.id} · ${sk.name}`,
+      hint: 'Skill 规范',
+      icon: <Sparkles className="w-4 h-4" />,
+      run: () => setView('prompts'),
+    }));
+
+    const wfItems: CommandItem[] = dynWorkflows.map((wf) => ({
+      id: `wf-${wf.id}`,
+      group: 'Workflow Playbooks',
+      label: wf.name,
+      hint: wf.id,
+      icon: <Workflow className="w-4 h-4" />,
+      run: () => setView('prompts'),
+    }));
+
+    const evalItems: CommandItem[] = dynEvals.map((ev) => ({
+      id: `eval-${ev.id}`,
+      group: 'Eval 实验室',
+      label: ev.name,
+      hint: ev.id,
+      icon: <FlaskConical className="w-4 h-4" />,
+      run: () => setView('arena'),
+    }));
+
+    const schedItems: CommandItem[] = dynSchedules.map((sc) => ({
+      id: `sched-${sc.id}`,
+      group: '定时调度任务',
+      label: sc.name,
+      hint: sc.jobType,
+      icon: <CalendarClock className="w-4 h-4" />,
+      run: () => setView('monitor'),
+    }));
+
+    const all = [...actions, ...sessItems, ...skillItems, ...wfItems, ...evalItems, ...schedItems];
     const q = query.trim().toLowerCase();
     if (!q) return all;
     return all.filter((it) => `${it.label} ${it.hint || ''} ${it.group}`.toLowerCase().includes(q));
   }, [
     sessions,
+    dynSkills,
+    dynWorkflows,
+    dynEvals,
+    dynSchedules,
     query,
     theme,
     openSessionModal,

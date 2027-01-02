@@ -1,6 +1,7 @@
 import { DEBATE_PRESETS, getDebatePreset } from '../../shared/constants.js';
 import type { Message, PendingPlanTask, Session, StateTransition } from '../../shared/schemas.js';
 import type { WriteService } from '../policy/write-service.js';
+import type { ModelPoolRouter } from '../providers/pool-router.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import { ProviderResilienceManager } from '../providers/resilience.js';
 import type { ActiveTurnRegistry } from '../runners/process-runner.js';
@@ -17,6 +18,7 @@ import {
   parseOrchestrationDirectives,
 } from './directive-parser.js';
 import { recordStateTransition } from './state-machine.js';
+import { SteeringController, type SteeringDirective, type SteeringMode } from './steering-controller.js';
 import { DevPipelineStrategy } from './strategies/dev-pipeline.js';
 import { DynamicRouterStrategy } from './strategies/dynamic-router.js';
 import { ParallelBlindStrategy } from './strategies/parallel-blind.js';
@@ -33,6 +35,7 @@ export { deriveQuickTitle, extractAiTitle, extractMentions, parseOrchestrationDi
 export class Orchestrator {
   private readonly rateTimestamps = new Map<string, number[]>();
   private readonly autoVerify: AutoVerifyController;
+  private readonly steering: SteeringController;
   private readonly dispatcher: DeliveryDispatcher;
   private readonly runner: SessionTurnRunner;
   private readonly strategies: Record<StrategyId, OrchestrationStrategy>;
@@ -44,9 +47,11 @@ export class Orchestrator {
     writes: WriteService,
     private readonly sse: SseBroker,
     autoVerifyController?: AutoVerifyController,
-    resilience?: ProviderResilienceManager
+    resilience?: ProviderResilienceManager,
+    modelPool?: ModelPoolRouter
   ) {
     this.autoVerify = autoVerifyController ?? new AutoVerifyController();
+    this.steering = new SteeringController();
     const resilienceMgr = resilience ?? new ProviderResilienceManager();
     this.strategies = {
       round_robin: new RoundRobinStrategy(),
@@ -59,6 +64,7 @@ export class Orchestrator {
       activeTurns,
       sse,
       autoVerify: this.autoVerify,
+      steering: this.steering,
       selectStrategy: (s) => this.selectStrategy(s),
       createAndRouteMessage: (input) => this.createAndRouteMessage(input),
       pauseSession: (sid, reason) => this.pauseSession(sid, reason),
@@ -67,7 +73,7 @@ export class Orchestrator {
       buildSystemPrompt: (s) => this.buildSystemPromptForSession(s),
       createAndRouteMessage: (input) => this.createAndRouteMessage(input),
       onTurnFailure: (sid, agentId, err, epoch) => this.runner.onAgentTurnFailure(sid, agentId, err, epoch),
-    }, resilienceMgr);
+    }, resilienceMgr, modelPool);
   }
 
   private selectStrategy(sess: Session): OrchestrationStrategy {
@@ -79,6 +85,64 @@ export class Orchestrator {
 
   clearAllTimers(): void {
     this.runner.clearAllTimers();
+  }
+
+  listSteerings(sessionId: string): { pending: SteeringDirective[]; recent: SteeringDirective[] } {
+    return this.steering.list(sessionId);
+  }
+
+  cancelSteering(sessionId: string, steerId: string): boolean {
+    const ok = this.steering.cancel(sessionId, steerId);
+    if (ok) this.sse.broadcast('steering_queued', { sessionId, ...this.steering.list(sessionId) });
+    return ok;
+  }
+
+  steerSession(
+    sessionId: string,
+    input: { mode: SteeringMode; instruction: string; targetAgent?: string | null }
+  ): { directive: SteeringDirective; abortedTurns: number; session: Session } {
+    const sess = this.store.getSession(sessionId);
+    if (!sess) throw new Error('会话不存在');
+    const directive = this.steering.enqueue({
+      sessionId: sess.id,
+      mode: input.mode,
+      instruction: input.instruction,
+      targetAgent: input.targetAgent,
+    });
+    this.sse.broadcast('steering_queued', { sessionId: sess.id, directive, ...this.steering.list(sess.id) });
+
+    let abortedTurns = 0;
+    if (input.mode === 'interrupt_now') {
+      this.runner.clearSessionTimers(sess.id);
+      abortedTurns = this.activeTurns.abortSession(sess.id);
+      recordStateTransition(this.store, sess, 'running', `紧急打断纠偏重跑: ${directive.instruction.slice(0, 80)}`);
+      sess.status = 'running';
+      sess.activeBlindBatch = null;
+      sess.turnEpoch += 1;
+      sess.updatedAt = nowIso();
+      this.store.upsertSession(sess);
+      this.sse.broadcast('session_updated', sess);
+      this.createAndRouteMessage({
+        channelId: sess.channelId,
+        sessionId: sess.id,
+        senderId: 'you',
+        content: `[紧急打断纠偏 · Live Steering]\n${directive.targetAgent ? `指定 @${directive.targetAgent}：` : ''}${directive.instruction}`,
+        sourceTransport: 'system-banner',
+        bypassRateLimit: true,
+      });
+      this.runner.scheduleNextTurn(sess.id, sess.turnEpoch, 150, directive.targetAgent || undefined);
+    } else {
+      const tr = this.store.addTrace({
+        level: 'info',
+        sessionId: sess.id,
+        messageId: null,
+        senderId: 'live-steering',
+        targetId: directive.targetAgent,
+        summary: `已排队柔和纠偏指令（下一轮优先注入）：${directive.instruction.slice(0, 100)}`,
+      });
+      this.sse.broadcast('trace', tr);
+    }
+    return { directive, abortedTurns, session: this.store.getSession(sess.id) || sess };
   }
 
   getAgentRateMetrics(agentId: string): { usedThisHour: number; maxPerHour: number; cooldownRemainingSec: number } {

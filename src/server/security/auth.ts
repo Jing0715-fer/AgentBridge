@@ -4,6 +4,43 @@ import path from 'node:path';
 import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import type { Agent, HubConfig, PublicHubConfig } from '../../shared/schemas.js';
+import type { ApiKeyRecord, ApiKeyScope } from '../storage/db-security-audit.js';
+import { checkWorkspaceAcl, isRoleAllowedForRequest, LOCAL_OWNER_ACTOR, type AuthActor } from './rbac.js';
+
+export function isScopeAllowedForRequest(scope: ApiKeyScope, method: string, pathname: string): boolean {
+  const m = method.toUpperCase();
+  if (scope === 'admin') return true;
+
+  const isRead = m === 'GET' || m === 'HEAD';
+  // Never expose API key list or security mutations to non-admin keys
+  if (pathname.startsWith('/api/security/api-keys')) return false;
+  if (pathname.startsWith('/api/security/') && !isRead) return false;
+
+  if (scope === 'read_only') {
+    return isRead;
+  }
+
+  if (scope === 'ci_eval') {
+    if (isRead) return true;
+    if (m === 'POST') {
+      return (
+        /^\/api\/evals\/suites\/[^/]+\/run$/.test(pathname) ||
+        pathname === '/api/evals/suites/sync-repo' ||
+        pathname === '/api/skills/match' ||
+        pathname === '/api/model-pool/resolve' ||
+        /^\/api\/arenas\/[^/]+\/auto-judge$/.test(pathname)
+      );
+    }
+    return false;
+  }
+
+  // operator: allows sessions/messages/steering/writes/workflows/worktrees/schedules, blocks config & pool admin
+  if (pathname.startsWith('/api/config')) return false;
+  if (pathname.startsWith('/api/model-pool/endpoints') && !isRead) return false;
+  if (pathname === '/api/model-pool/routing' && !isRead) return false;
+  if (m === 'DELETE' && /^\/api\/sessions\/[^/]+$/.test(pathname)) return false;
+  return true;
+}
 
 const SESSION_COOKIE_NAME = 'ab_session';
 const CSRF_COOKIE_NAME = 'ab_csrf';
@@ -23,6 +60,11 @@ export class AuthService {
   private readonly pairingCodes = new Map<string, PairingCodeRecord>();
   private readonly tokenFilePath: string;
   private readonly cpTokenFilePath: string;
+  private scopedKeyResolver: ((plainToken: string) => ApiKeyRecord | null) | null = null;
+
+  setScopedKeyResolver(fn: (plainToken: string) => ApiKeyRecord | null): void {
+    this.scopedKeyResolver = fn;
+  }
 
   constructor(dataDir: string, explicitToken?: string) {
     this.tokenFilePath = path.join(dataDir, '.bridge-token');
@@ -265,6 +307,7 @@ export class AuthService {
 
       // 1. Bearer token (MCP clients, CLI scripts, remote API clients)
       if (this.verifyBearerToken(c.req.header('authorization'))) {
+        (c as Context<{ Variables: { authActor?: AuthActor } }>).set('authActor', LOCAL_OWNER_ACTOR);
         return next();
       }
 
@@ -275,6 +318,59 @@ export class AuthService {
         this.verifyControlPlaneToken(c.req.header('authorization'))
       ) {
         return next();
+      }
+
+      // 1c. M19 + M35 Scoped API Keys (abk_...) with RBAC role & Workspace ACL
+      const authHeader = c.req.header('authorization');
+      if (authHeader && this.scopedKeyResolver) {
+        const match = authHeader.match(/^Bearer\s+(abk_[A-Za-z0-9_]+)$/i);
+        if (match?.[1]) {
+          const keyRec = this.scopedKeyResolver(match[1].trim());
+          if (!keyRec) {
+            return c.json({ error: 'API Key 无效、已过期或已吊销' }, 401);
+          }
+          if (!isScopeAllowedForRequest(keyRec.scope, c.req.method, pathname)) {
+            return c.json(
+              {
+                error: `权限不足：当前 API Key 作用域 (${keyRec.scope}) 不允许执行 ${c.req.method} ${pathname}`,
+                scope: keyRec.scope,
+              },
+              403
+            );
+          }
+          if (!isRoleAllowedForRequest(keyRec.role, c.req.method, pathname)) {
+            return c.json(
+              {
+                error: `RBAC 拒绝：角色 ${keyRec.role} 不允许执行 ${c.req.method} ${pathname}`,
+                role: keyRec.role,
+              },
+              403
+            );
+          }
+          const actor: AuthActor = {
+            actorId: `key:${keyRec.id}`,
+            displayName: keyRec.name,
+            role: keyRec.role,
+            allowedRepoDirs: keyRec.allowedRepoDirs,
+          };
+          if (actor.allowedRepoDirs.length > 0) {
+            const qRepo = c.req.query('repoDir') || c.req.query('workspaceDir');
+            if (qRepo) {
+              const acl = checkWorkspaceAcl(actor, qRepo);
+              if (!acl.ok) return c.json({ error: acl.error }, 403);
+            }
+            if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
+              const bodyClone = await c.req.raw.clone().json().catch(() => null) as Record<string, unknown> | null;
+              const bRepo = typeof bodyClone?.workspaceDir === 'string' ? bodyClone.workspaceDir : typeof bodyClone?.repoDir === 'string' ? bodyClone.repoDir : null;
+              if (bRepo) {
+                const acl = checkWorkspaceAcl(actor, bRepo);
+                if (!acl.ok) return c.json({ error: acl.error }, 403);
+              }
+            }
+          }
+          (c as Context<{ Variables: { authActor?: AuthActor } }>).set('authActor', actor);
+          return next();
+        }
       }
 
       // 2. Valid session cookie (browser)
@@ -308,6 +404,12 @@ export class AuthService {
         // Allow seamless localhost API usage when no browser cross-site header is present
         const created = this.createBrowserSession(false);
         this.attachSessionCookies(c, created.sessionToken, created.csrfToken);
+        return next();
+      }
+
+      // 3b. M23: Single-use HMAC ChatOps callback endpoint — let route validate one-time actionToken strictly
+      if (c.req.method === 'POST' && pathname === '/api/control-plane/chatops/action') {
+        (c as Context<{ Variables: { chatopsTokenOnly?: boolean } }>).set('chatopsTokenOnly', true);
         return next();
       }
 

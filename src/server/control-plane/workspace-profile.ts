@@ -4,6 +4,16 @@ import { z } from 'zod';
 import { BudgetPolicySchema, type BudgetPolicy } from '../../shared/schemas.js';
 import type { BlastRadiusPolicy } from '../orchestrator/blast-radius-guard.js';
 
+export const RepoSandboxConfigSchema = z.object({
+  backend: z.enum(['host', 'docker', 'podman']).optional(),
+  image: z.string().min(2).max(128).optional(),
+  network: z.enum(['none', 'bridge']).optional(),
+  memoryMb: z.number().int().min(128).max(8192).optional(),
+  cpus: z.number().min(0.5).max(8).optional(),
+  pidsLimit: z.number().int().min(32).max(512).optional(),
+  requireSandbox: z.boolean().optional(),
+});
+
 export const RepoBlastRadiusConfigSchema = z.object({
   maxFilesChanged: z.number().int().min(1).max(200).optional(),
   allowedGlobs: z.array(z.string().min(1).max(160)).max(30).optional(),
@@ -20,6 +30,8 @@ export const RepoScheduleItemSchema = z.object({
     'ops.webhook_replay_failed',
     'ops.doctor_digest',
     'session.run',
+    'workflow.run',
+    'eval.run',
   ]),
   cron: z.string().max(80).optional(),
   intervalMs: z.number().int().min(1_000).max(30 * 86_400_000).optional(),
@@ -45,6 +57,7 @@ export const RepoAgentBridgeConfigSchema = z.object({
   maxFilesChanged: z.number().int().min(1).max(200).optional(),
   blastRadius: RepoBlastRadiusConfigSchema.optional(),
   budgetPolicy: BudgetPolicySchema.partial().optional(),
+  sandbox: RepoSandboxConfigSchema.optional(),
   schedules: z.array(RepoScheduleItemSchema).max(30).default([]),
 });
 

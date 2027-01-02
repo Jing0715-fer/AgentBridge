@@ -14,6 +14,8 @@ const JobTypeSchema = z.enum([
   'ops.webhook_replay_failed',
   'ops.doctor_digest',
   'session.run',
+  'workflow.run',
+  'eval.run',
 ]);
 
 const CreateScheduleSchema = z.object({

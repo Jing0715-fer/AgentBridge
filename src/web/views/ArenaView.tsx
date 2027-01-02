@@ -1,9 +1,13 @@
-import { useState } from 'react';
-import { ArrowUpRight, GitBranch, Plus, Swords, Trash2, Trophy } from 'lucide-react';
+import { Suspense, lazy, useState } from 'react';
+import { ArrowUpRight, FlaskConical, GitBranch, Plus, Scale, Swords, Trash2, Trophy } from 'lucide-react';
 import { DEBATE_PRESETS } from '@shared/constants';
 import type { DebatePresetId } from '@shared/schemas';
 import { apiFetch } from '@web/api/client';
 import { useAppStore } from '@web/store/useAppStore';
+
+const EvalLabPanel = lazy(() =>
+  import('@web/components/EvalLabPanel').then((m) => ({ default: m.EvalLabPanel }))
+);
 
 export function ArenaView() {
   const arenas = useAppStore((s) => s.arenas);
@@ -13,6 +17,7 @@ export function ArenaView() {
   const askConfirm = useAppStore((s) => s.askConfirm);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const [tab, setTab] = useState<'arena' | 'eval'>('arena');
   const [sourceId, setSourceId] = useState(sessions[0]?.id || '');
   const [labelA, setLabelA] = useState('红蓝对抗方案');
   const [presetA, setPresetA] = useState<DebatePresetId>('red_blue');
@@ -20,6 +25,8 @@ export function ArenaView() {
   const [presetB, setPresetB] = useState<DebatePresetId>('balanced');
   const [isolateWorktrees, setIsolateWorktrees] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [judgingId, setJudgingId] = useState<string | null>(null);
+  const [judgeNotes, setJudgeNotes] = useState<Record<string, { winner: string; scoreA: number; scoreB: number; reasoning: string }>>({});
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,19 +80,83 @@ export function ArenaView() {
     });
   };
 
+  const runAutoJudge = async (arenaId: string) => {
+    setJudgingId(arenaId);
+    try {
+      const res = await apiFetch<{
+        recommendedWinner: 'A' | 'B' | 'tie';
+        scoreA: number;
+        scoreB: number;
+        reasoning: string;
+      }>(`/api/arenas/${arenaId}/auto-judge`, {
+        method: 'POST',
+        body: JSON.stringify({ applyWinner: false }),
+      });
+      setJudgeNotes((prev) => ({
+        ...prev,
+        [arenaId]: {
+          winner: res.recommendedWinner,
+          scoreA: res.scoreA,
+          scoreB: res.scoreB,
+          reasoning: res.reasoning,
+        },
+      }));
+      pushToast({
+        level: 'success',
+        message: `自动裁决完成：推荐 ${res.recommendedWinner === 'tie' ? '平局' : `分支 ${res.recommendedWinner}`} (A=${res.scoreA} / B=${res.scoreB})`,
+      });
+    } catch (err) {
+      pushToast({ level: 'error', message: err instanceof Error ? err.message : '自动裁决失败' });
+    } finally {
+      setJudgingId(null);
+    }
+  };
+
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden bg-canvas">
-      <div className="px-5 py-3.5 border-b border-line bg-surface/70 shrink-0">
-        <h1 className="text-[15px] font-semibold tracking-tight text-fg flex items-center gap-2">
-          <Swords className="w-4 h-4 text-accent-text" />
-          <span>A/B 分叉竞技场（线程完全隔离对照）</span>
-        </h1>
-        <p className="text-xs text-fg-muted mt-0.5">
-          将同一议题克隆为两条独立底层会话（自动隔离 Gemini Room 与 Codex/Claude 线程），横向对比轮数、耗时、验证通过率与终局摘要。
-        </p>
+      <div className="px-5 py-3.5 border-b border-line bg-surface/70 shrink-0 flex items-center justify-between gap-3 flex-wrap">
+        <div>
+          <h1 className="text-[15px] font-semibold tracking-tight text-fg flex items-center gap-2">
+            <Swords className="w-4 h-4 text-accent-text" />
+            <span>A/B 分叉竞技场 &amp; 自动化 Eval 实验室</span>
+          </h1>
+          <p className="text-xs text-fg-muted mt-0.5">
+            线程与 Worktree 双重隔离对照、一键自动裁决，以及多模型批量回归评测与 Pareto 前沿分析。
+          </p>
+        </div>
+        <div className="flex items-center gap-1 rounded-lg bg-elevated p-1" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'arena'}
+            onClick={() => setTab('arena')}
+            className={`inline-flex items-center gap-1.5 px-3 h-7 rounded-md text-xs font-medium cursor-pointer transition-all ${
+              tab === 'arena' ? 'bg-surface text-fg shadow-card' : 'text-fg-muted hover:text-fg-2'
+            }`}
+          >
+            <Swords className="w-3.5 h-3.5" /> A/B 竞技场
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'eval'}
+            onClick={() => setTab('eval')}
+            className={`inline-flex items-center gap-1.5 px-3 h-7 rounded-md text-xs font-medium cursor-pointer transition-all ${
+              tab === 'eval' ? 'bg-surface text-fg shadow-card' : 'text-fg-muted hover:text-fg-2'
+            }`}
+          >
+            <FlaskConical className="w-3.5 h-3.5" /> Eval 实验室
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        {tab === 'eval' ? (
+          <Suspense fallback={<div className="py-12 text-center text-xs text-fg-muted">加载 Eval 实验室中...</div>}>
+            <EvalLabPanel />
+          </Suspense>
+        ) : (
+          <>
         {/* Creator Card */}
         <form onSubmit={(e) => void handleCreate(e)} className="card p-4 grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
           <label className="md:col-span-2 space-y-1.5">
@@ -167,7 +238,15 @@ export function ArenaView() {
                     <div className="text-ui font-semibold text-fg">{a.goal || 'A/B 对比实验'}</div>
                     <div className="text-2xs font-mono text-fg-faint mt-0.5">ID: {a.id}</div>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      disabled={judgingId === a.id}
+                      onClick={() => void runAutoJudge(a.id)}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      <Scale className="w-3 h-3" /> {judgingId === a.id ? '裁决中...' : '自动裁决'}
+                    </button>
                     {(['A', 'B', 'tie'] as const).map((w) => (
                       <button
                         key={w}
@@ -192,6 +271,24 @@ export function ArenaView() {
                     </button>
                   </div>
                 </div>
+
+                {judgeNotes[a.id] && (
+                  <div className="rounded-lg border border-accent/35 bg-accent-soft/60 px-3 py-2 text-xs flex items-center justify-between gap-2 flex-wrap">
+                    <div className="text-fg-2 min-w-0">
+                      <span className="font-semibold text-fg mr-1.5">
+                        自动裁决推荐：{judgeNotes[a.id]!.winner === 'tie' ? '平局' : `分支 ${judgeNotes[a.id]!.winner}`}
+                      </span>
+                      <span className="font-mono text-2xs text-fg-muted">{judgeNotes[a.id]!.reasoning}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void setWinner(a.id, judgeNotes[a.id]!.winner as 'A' | 'B' | 'tie')}
+                      className="btn btn-primary btn-sm shrink-0"
+                    >
+                      采纳推荐
+                    </button>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {[
@@ -258,6 +355,8 @@ export function ArenaView() {
               </div>
             ))}
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

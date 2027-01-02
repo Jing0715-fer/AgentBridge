@@ -7,6 +7,19 @@ export interface ProviderCapabilities {
   efforts: boolean;
   localFiles: boolean;
   imageGen: boolean;
+  vision?: boolean;
+}
+
+export interface ResolvedTurnAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  localFilePath?: string;
+  dataUrl?: string;
+  visionCaption?: string | null;
+  visionModel?: string | null;
 }
 
 export interface ModelInfo {
@@ -59,6 +72,7 @@ export interface ProviderTurnContext {
     files?: string[];
   };
   timeoutMs?: number;
+  attachments?: ResolvedTurnAttachment[];
   signal?: AbortSignal;
   onStream?: (ev: ProviderStreamEvent) => void;
 }

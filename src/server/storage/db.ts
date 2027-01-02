@@ -34,14 +34,20 @@ import {
 } from '../../shared/schemas.js';
 import { nowIso, safeJsonParse } from '../utils/ids.js';
 import { BlobStore } from './blob-store.js';
+import { AttachmentsRepo } from './db-attachments.js';
+import { CanaryRepo } from './db-canary.js';
 import { ControlPlaneRepo } from './db-control-plane.js';
+import { EvalsRepo } from './db-evals.js';
 import { GovernanceRepo } from './db-governance.js';
 import { LedgerMcpRepo } from './db-ledger-mcp.js';
 import { MessagesTelemetryRepo } from './db-messages.js';
+import { ModelPoolRepo } from './db-model-pool.js';
 import { ensureSchemaMigrations, SCHEMA_SQL } from './db-schema.js';
 import { SchedulesRepo } from './db-schedules.js';
+import { SecurityAuditRepo } from './db-security-audit.js';
 import { SessionsRepo } from './db-sessions.js';
 import { TelemetryMemoryRepo } from './db-telemetry.js';
+import { WorkflowsRepo } from './db-workflows.js';
 
 export type StoredAgent = Agent & { authToken: string };
 
@@ -112,6 +118,12 @@ export class AgentBridgeStore {
   public readonly dbPath: string;
   public readonly blobs: BlobStore;
   public readonly schedules: SchedulesRepo;
+  public readonly modelPool: ModelPoolRepo;
+  public readonly attachments: AttachmentsRepo;
+  public readonly workflows: WorkflowsRepo;
+  public readonly evals: EvalsRepo;
+  public readonly canary: CanaryRepo;
+  public readonly security: SecurityAuditRepo;
   private readonly sessionsRepo: SessionsRepo;
   private readonly messagesRepo: MessagesTelemetryRepo;
   private readonly governanceRepo: GovernanceRepo;
@@ -134,6 +146,12 @@ export class AgentBridgeStore {
     this.controlPlaneRepo = new ControlPlaneRepo(this.db);
     this.telemetryMemoryRepo = new TelemetryMemoryRepo(this.db);
     this.schedules = new SchedulesRepo(this.db);
+    this.modelPool = new ModelPoolRepo(this.db);
+    this.attachments = new AttachmentsRepo(this.db);
+    this.workflows = new WorkflowsRepo(this.db);
+    this.evals = new EvalsRepo(this.db);
+    this.canary = new CanaryRepo(this.db);
+    this.security = new SecurityAuditRepo(this.db);
     this.ensureDefaults(defaultWorkspace);
   }
 
@@ -372,9 +390,17 @@ export class AgentBridgeStore {
     return { ...agent, hasAuthToken: Boolean(agent.authToken?.trim()) };
   }
 
+  deleteAgent(id: string): boolean {
+    const clean = id.toLowerCase();
+    if (['you', 'gemini', 'codex', 'workbuddy', 'claude'].includes(clean)) return false;
+    const res = this.db.prepare('DELETE FROM agents WHERE id = ?').run(clean);
+    return Number(res.changes || 0) > 0;
+  }
+
   // ==================== SESSIONS, TASKS & WORKTREES (SessionsRepo) ====================
 
   listSessions(): Session[] { return this.sessionsRepo.listSessions(); }
+  listChildSessions(parentSessionId: string): Session[] { return this.sessionsRepo.listChildSessions(parentSessionId); }
   getSession(id: string): Session | null { return this.sessionsRepo.getSession(id); }
   upsertSession(s: Session): Session { return this.sessionsRepo.upsertSession(s); }
   deleteSession(id: string): boolean { return this.transaction(() => this.sessionsRepo.deleteSessionRows(id)); }

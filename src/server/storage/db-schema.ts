@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   digest_json TEXT, isolation_mode TEXT NOT NULL DEFAULT 'shared', worktree_json TEXT,
   budget_policy_json TEXT, visual_verify_json TEXT,
   require_plan_approval INTEGER NOT NULL DEFAULT 0, pending_plan_json TEXT,
+  parent_session_id TEXT, depth INTEGER NOT NULL DEFAULT 0, allow_auto_spawn INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 
@@ -231,6 +232,9 @@ export function ensureSchemaMigrations(db: DatabaseSync): void {
   addColIfMissing('sessions', 'visual_verify_json', 'TEXT');
   addColIfMissing('sessions', 'require_plan_approval', 'INTEGER NOT NULL DEFAULT 0');
   addColIfMissing('sessions', 'pending_plan_json', 'TEXT');
+  addColIfMissing('sessions', 'parent_session_id', 'TEXT');
+  addColIfMissing('sessions', 'depth', 'INTEGER NOT NULL DEFAULT 0');
+  addColIfMissing('sessions', 'allow_auto_spawn', 'INTEGER NOT NULL DEFAULT 1');
 
   addColIfMissing('visual_verify_runs', 'baseline_run_id', 'TEXT');
   addColIfMissing('visual_verify_runs', 'diff_path', 'TEXT');

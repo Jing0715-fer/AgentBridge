@@ -17,6 +17,26 @@ export default tseslint.config(
     },
   },
   {
+    files: [
+      'src/server/providers/protocol-adapters.ts',
+      'src/server/providers/demo-sandbox-provider.ts',
+      'src/server/orchestrator/sandbox-runner.ts',
+      'src/server/storage/db-canary.ts',
+      'src/server/storage/db-audit-chain.ts',
+      'src/server/evals/canary-optimizer.ts',
+      'src/server/routes/canary.ts',
+      'src/server/routes/openapi.ts',
+      'src/server/control-plane/pr-comment-copilot.ts',
+      'src/server/security/rbac.ts',
+      'src/web/components/OnboardingWizard.tsx',
+      'src/web/components/CanaryExperimentsTab.tsx',
+      'src/web/utils/ide-links.ts',
+    ],
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
+    },
+  },
+  {
     files: ['tests/**/*.mjs'],
     languageOptions: {
       globals: {

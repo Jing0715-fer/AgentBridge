@@ -8,6 +8,7 @@ export type SseEventName =
   | 'routed_message'
   | 'agent_created'
   | 'agent_updated'
+  | 'agent_deleted'
   | 'channel_created'
   | 'config_updated'
   | 'write_proposal_created'
@@ -31,7 +32,16 @@ export type SseEventName =
   | 'plan_approval_requested'
   | 'tasks_updated'
   | 'provider_failover'
-  | 'mcp_registry_updated';
+  | 'mcp_registry_updated'
+  | 'model_pool_updated'
+  | 'attachment_uploaded'
+  | 'workflow_updated'
+  | 'eval_progress'
+  | 'steering_queued'
+  | 'steering_consumed'
+  | 'dlp_alert'
+  | 'api_keys_updated'
+  | 'subsession_harvested';
 
 export interface TurnStreamDeltaPayload {
   turnId: string;

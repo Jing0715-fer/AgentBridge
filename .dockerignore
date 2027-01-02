@@ -1,0 +1,11 @@
+node_modules
+dist
+data
+.git
+.agentbridge-worktrees
+tests
+docs
+*.log
+.env
+.env.*
+coverage

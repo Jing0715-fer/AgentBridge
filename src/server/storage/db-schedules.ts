@@ -6,7 +6,9 @@ export type ScheduledJobType =
   | 'ops.db_vacuum'
   | 'ops.webhook_replay_failed'
   | 'ops.doctor_digest'
-  | 'session.run';
+  | 'session.run'
+  | 'workflow.run'
+  | 'eval.run';
 
 export type ScheduleKind = 'cron' | 'interval';
 export type MisfirePolicy = 'skip' | 'run_once';

@@ -1,5 +1,7 @@
 import type { Hono } from 'hono';
 import type { AppContext } from '../app-context.js';
+import { compactSessionContext, getLatestSessionCompaction, listSessionCompactions } from '../context/context-compactor.js';
+import { buildAgentContextPack } from '../context/context-engine.js';
 import { resolveRepoBlastRadiusPolicy } from '../control-plane/workspace-profile.js';
 import { evaluateBlastRadius, type BlastRadiusPolicy } from '../orchestrator/blast-radius-guard.js';
 import {
@@ -155,5 +157,61 @@ export function registerSessionAuditRoutes(app: Hono, ctx: AppContext): void {
     if (!manifest) return c.text('Session not found', 404);
     c.header('Content-Type', 'text/markdown; charset=utf-8');
     return c.body(formatAttestationMarkdown(manifest));
+  });
+
+  // v4.4 M24: Context X-Ray 7-Layer Budget Inspector & Hybrid Rolling Compaction
+  app.get('/api/sessions/:id/context-xray', async (c) => {
+    const sess = ctx.store.getSession(c.req.param('id'));
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const agentId = (c.req.query('agentId') || 'codex').trim().toLowerCase();
+    const msgs = ctx.store.listMessages({ sessionId: sess.id, limit: 300 });
+    const pack = await buildAgentContextPack(ctx.store, agentId, sess, msgs[msgs.length - 1] ?? null, { isStateful: false });
+    const latestCompaction = pack.compaction || getLatestSessionCompaction(ctx.store, sess.id);
+    const savingPct =
+      pack.stats.estimatedFullChars > 0
+        ? Math.max(0, Math.round(((pack.stats.estimatedFullChars - pack.stats.contextChars) / pack.stats.estimatedFullChars) * 100))
+        : 0;
+    return c.json({
+      sessionId: sess.id,
+      agentId,
+      mode: pack.mode,
+      contextChars: pack.stats.contextChars,
+      estimatedTokens: Math.max(0, Math.ceil(pack.stats.contextChars / 3.2)),
+      estimatedFullChars: pack.stats.estimatedFullChars,
+      savingPct,
+      foldedBlocks: pack.stats.foldedBlocks,
+      includedCount: pack.stats.includedCount,
+      totalSessionMessages: pack.stats.totalSessionMessages,
+      breakdown: pack.breakdown,
+      latestCompaction,
+      compactions: listSessionCompactions(ctx.store, sess.id, 5),
+    });
+  });
+
+  app.post('/api/sessions/:id/compact', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { useModelPool?: boolean; keepRecentCount?: number };
+    try {
+      const res = await compactSessionContext({
+        store: ctx.store,
+        sessionId: c.req.param('id'),
+        useModelPool: Boolean(body.useModelPool),
+        keepRecentCount: body.keepRecentCount,
+        modelPool: ctx.modelPool,
+        providers: ctx.providers,
+      });
+      const tr = ctx.store.addTrace({
+        level: 'info',
+        sessionId: c.req.param('id'),
+        messageId: null,
+        senderId: 'context-compactor',
+        targetId: res.snapshot.id,
+        summary: `已生成滚动压缩快照 (${res.snapshot.mode})：覆盖 ${res.snapshot.messageCount} 条消息，节省 ${res.savedPct}%`,
+      });
+      ctx.sse.broadcast('trace', tr);
+      return c.json({ ok: true, ...res }, 201);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '压缩失败';
+      return c.json({ error: msg }, msg.includes('不存在') ? 404 : 400);
+    }
   });
 }

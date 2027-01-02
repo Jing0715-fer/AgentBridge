@@ -18,6 +18,12 @@ import type {
   WriteProposal,
 } from '@shared/schemas';
 import { apiFetch, bootstrapLocalAuth } from '@web/api/client';
+import {
+  isDesktopNotifyEnabled,
+  sendDesktopNotification,
+  setDesktopNotifyEnabled,
+  syncDocumentTitleBadge,
+} from '@web/utils/desktop-notify';
 
 export type AppView = 'chat' | 'writes' | 'arena' | 'watchdogs' | 'monitor' | 'history' | 'prompts' | 'mobile';
 export type InspectorTab = 'traces' | 'blackboard' | 'agents';
@@ -97,10 +103,14 @@ interface AppState {
 
   toasts: ToastItem[];
   confirmDialog: ConfirmOptions | null;
+  pendingApprovalsCount: number;
+  desktopNotifyEnabled: boolean;
 
   // Actions
   init: () => Promise<void>;
   refreshState: () => Promise<void>;
+  refreshApprovalsCount: () => Promise<void>;
+  toggleDesktopNotify: () => Promise<void>;
   connectSse: () => void;
   setAuthenticated: (ok: boolean) => void;
   toggleTheme: () => void;
@@ -202,6 +212,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   toasts: [],
   confirmDialog: null,
+  pendingApprovalsCount: 0,
+  desktopNotifyEnabled: isDesktopNotifyEnabled(),
 
   init: async () => {
     applyThemeToDom(get().theme);
@@ -245,6 +257,35 @@ export const useAppStore = create<AppState>((set, get) => ({
         promptTemplates: data.promptTemplates ?? [],
       };
     });
+    void get().refreshApprovalsCount();
+  },
+
+  refreshApprovalsCount: async () => {
+    try {
+      const res = await apiFetch<{ counts?: { total?: number } }>('/api/approvals/pending');
+      const total = Number(res?.counts?.total || 0);
+      set({ pendingApprovalsCount: total });
+      syncDocumentTitleBadge(total);
+    } catch {
+      const fallback =
+        get().writes.filter((w) => w.status === 'pending' || w.status === 'failed').length +
+        get().sessions.filter((s) => s.status === 'awaiting_approval' && s.pendingPlan).length;
+      set({ pendingApprovalsCount: fallback });
+      syncDocumentTitleBadge(fallback);
+    }
+  },
+
+  toggleDesktopNotify: async () => {
+    const nextWant = !get().desktopNotifyEnabled;
+    const res = await setDesktopNotifyEnabled(nextWant);
+    set({ desktopNotifyEnabled: res.enabled });
+    if (res.permission === 'unsupported') {
+      get().pushToast({ level: 'warn', message: '当前浏览器环境不支持桌面通知' });
+    } else if (nextWant && !res.enabled) {
+      get().pushToast({ level: 'warn', message: '浏览器未授予桌面通知权限，请在地址栏权限中允许' });
+    } else {
+      get().pushToast({ level: 'success', message: res.enabled ? '已开启桌面实时通知（门禁/DLP/熔断提醒）' : '已关闭桌面通知' });
+    }
   },
 
   connectSse: () => {
@@ -356,12 +397,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       const w = safeParse((ev as MessageEvent).data) as WriteProposal | null;
       if (!w?.id) return;
       set((s) => ({ writes: [w, ...s.writes.filter((x) => x.id !== w.id)].slice(0, 250) }));
+      void get().refreshApprovalsCount();
       if (w.status === 'pending') {
+        const fname = w.targetPath.split(/[\\/]/).pop() || w.targetPath;
         get().pushToast({
           level: 'warn',
-          message: `新写入待审批: ${w.targetPath.split(/[\\/]/).pop()}`,
+          message: `新写入待审批: ${fname}`,
           actionLabel: '去审批',
           onAction: () => get().setView('writes'),
+        });
+        sendDesktopNotification('AgentBridge · 文件写入待审批', `@${w.requestedBy} 请求写入 ${fname}`, {
+          tag: `write-${w.id}`,
+          onClick: () => get().setView('writes'),
         });
       }
     });
@@ -372,6 +419,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({
         writes: s.writes.some((x) => x.id === w.id) ? s.writes.map((x) => (x.id === w.id ? w : x)) : [w, ...s.writes],
       }));
+      void get().refreshApprovalsCount();
     });
 
     es.addEventListener('ledger_updated', (ev) => {
@@ -473,13 +521,60 @@ export const useAppStore = create<AppState>((set, get) => ({
       const payload = safeParse((ev as MessageEvent).data) as { exceededReasons?: string[] } | null;
       const reason = payload?.exceededReasons?.join('；') || '会话达到预算上限已暂停';
       get().pushToast({ level: 'warn', message: `预算硬熔断：${reason}` });
+      sendDesktopNotification('AgentBridge · 预算硬熔断', reason, { tag: 'budget-exceeded' });
     });
 
     es.addEventListener('plan_approval_requested', (ev) => {
       const payload = safeParse((ev as MessageEvent).data) as { sessionId?: string } | null;
+      void get().refreshApprovalsCount();
       if (payload?.sessionId) {
-        get().pushToast({ level: 'info', message: '第 1 轮实施方案已就绪，请审批后继续执行' });
+        get().pushToast({
+          level: 'info',
+          message: '第 1 轮实施方案已就绪，请审批后继续执行',
+          actionLabel: '去审批',
+          onAction: () => get().setView('writes'),
+        });
+        sendDesktopNotification('AgentBridge · 方案待审批', '第 1 轮实施方案已就绪，等待人工确认放行', {
+          tag: `plan-${payload.sessionId}`,
+          onClick: () => get().setView('writes'),
+        });
       }
+    });
+
+    es.addEventListener('workflow_updated', (ev) => {
+      const payload = safeParse((ev as MessageEvent).data) as { run?: { id?: string; status?: string; workflowName?: string } } | null;
+      void get().refreshApprovalsCount();
+      if (payload?.run?.status === 'awaiting_gate') {
+        const name = payload.run.workflowName || 'Workflow';
+        get().pushToast({
+          level: 'warn',
+          message: `Workflow「${name}」等待人工门禁放行`,
+          actionLabel: '去审批',
+          onAction: () => get().setView('writes'),
+        });
+        sendDesktopNotification('AgentBridge · Workflow 门禁', `${name} 等待人工审批放行`, {
+          tag: `wf-${payload.run.id || 'gate'}`,
+          onClick: () => get().setView('writes'),
+        });
+      }
+    });
+
+    es.addEventListener('dlp_alert', (ev) => {
+      const payload = safeParse((ev as MessageEvent).data) as { ruleId?: string; action?: string; preview?: string } | null;
+      const summary = `DLP 安全策略命中 (${payload?.action || 'redacted'}${payload?.ruleId ? ` · ${payload.ruleId}` : ''})`;
+      get().pushToast({ level: 'warn', message: summary });
+      sendDesktopNotification('AgentBridge · DLP 拦截告警', summary, { tag: 'dlp-alert' });
+    });
+
+    es.addEventListener('subsession_harvested', (ev) => {
+      const payload = safeParse((ev as MessageEvent).data) as { childTitle?: string } | null;
+      if (payload?.childTitle) {
+        get().pushToast({ level: 'info', message: `子会话「${payload.childTitle}」结论已自动回注父会话黑板` });
+      }
+    });
+
+    es.addEventListener('worktree_updated', () => {
+      void get().refreshApprovalsCount();
     });
 
     es.addEventListener('tasks_updated', (ev) => {
@@ -510,6 +605,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({
         deliveryRecords: [rec, ...s.deliveryRecords.filter((x) => x.id !== rec.id)].slice(0, 60),
       }));
+      void get().refreshApprovalsCount();
     });
 
     es.addEventListener('control_plane_updated', (ev) => {

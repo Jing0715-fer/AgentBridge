@@ -49,10 +49,11 @@ export class ArenaService {
     if (!sess) return null;
     const msgs = this.store.listMessages({ sessionId, limit: 300 }).filter((m) => m.senderId !== 'you');
     const totalChars = msgs.reduce((acc, m) => acc + m.content.length, 0);
-    const totalDurationMs = msgs.reduce(
-      (acc, m) => acc + Number((m.payload as any)?.durationMs || (m.payload as any)?.meta?.durationMs || 0),
-      0
-    );
+    const totalDurationMs = msgs.reduce((acc, m) => {
+      const payload = m.payload && typeof m.payload === 'object' ? (m.payload as Record<string, unknown>) : null;
+      const meta = payload?.meta && typeof payload.meta === 'object' ? (payload.meta as Record<string, unknown>) : null;
+      return acc + Number(payload?.durationMs || meta?.durationMs || 0);
+    }, 0);
     const verifs = this.store.listVerificationRuns(sessionId, 50);
     const verifPassed = verifs.filter((v) => v.ok).length;
     return {

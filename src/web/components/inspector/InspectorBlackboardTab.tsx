@@ -24,6 +24,7 @@ import type {
 } from '@shared/schemas';
 import { apiFetch } from '@web/api/client';
 import { useAppStore } from '@web/store/useAppStore';
+import { ContextXRayCard } from './ContextXRayCard';
 import { SessionBudgetCard } from './SessionBudgetCard';
 import { SessionTaskBoard } from './SessionTaskBoard';
 
@@ -211,6 +212,9 @@ export function InspectorBlackboardTab({
     <>
       {/* M10 Live Session Budget Progress */}
       <SessionBudgetCard sessionId={activeSessionId} round={activeSession.currentRound} />
+
+      {/* M24 Context X-Ray Budget Inspector & Rolling Compaction */}
+      <ContextXRayCard sessionId={activeSessionId} />
 
       {/* M6 Lightweight Task DAG Board */}
       <SessionTaskBoard session={activeSession} initialTasks={bb?.tasks || []} />

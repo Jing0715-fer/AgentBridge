@@ -1,5 +1,6 @@
 import type { HubConfig, VerificationRun } from '../../shared/schemas.js';
 import { runProcess } from '../runners/process-runner.js';
+import { DEFAULT_DLP_POLICY, scanAndRedactText } from '../security/dlp-redactor.js';
 import { resolveSafeWorkingDir, validateVerificationCommand } from '../security/policy.js';
 import { nowIso, uid } from '../utils/ids.js';
 
@@ -48,12 +49,16 @@ export async function executeVerificationCommand(opts: RunVerifyOptions): Promis
     command: shellBin,
     args: shellArgs,
     cwd: effectiveCwd,
+    scrubEnv: true,
     timeoutMs,
     maxOutputBytes: 64 * 1024,
     signal: opts.signal,
     rawExecutable: true,
     onChunk: opts.onChunk,
   });
+
+  const cleanOut = scanAndRedactText(proc.stdout.slice(0, 6000), DEFAULT_DLP_POLICY, { forceRedact: true }).text;
+  const cleanErr = scanAndRedactText(proc.stderr.slice(0, 6000), DEFAULT_DLP_POLICY, { forceRedact: true }).text;
 
   return {
     id: uid('ver'),
@@ -63,8 +68,8 @@ export async function executeVerificationCommand(opts: RunVerifyOptions): Promis
     exitCode: proc.exitCode,
     ok: proc.ok,
     durationMs: proc.durationMs,
-    stdout: proc.stdout.slice(0, 6000),
-    stderr: (proc.timedOut ? `[TIMEOUT ${timeoutMs}ms]\n` : '') + proc.stderr.slice(0, 6000),
+    stdout: cleanOut,
+    stderr: (proc.timedOut ? `[TIMEOUT ${timeoutMs}ms]\n` : '') + cleanErr,
     timedOut: proc.timedOut,
     at: nowIso(),
   };

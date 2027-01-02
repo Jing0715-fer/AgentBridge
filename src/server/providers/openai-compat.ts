@@ -1,33 +1,118 @@
 import type { HubConfig } from '../../shared/schemas.js';
 import type { ExternalMcpRegistry } from '../mcp/external-mcp-registry.js';
+import type { WriteService } from '../policy/write-service.js';
+import { isLoopbackUrl, scanAndRedactText, type DlpPolicy } from '../security/dlp-redactor.js';
 import { validateOutboundUrl } from '../security/ssrf.js';
-import type { AgentProvider, ModelInfo, ProviderHealth, ProviderTurnContext, ProviderTurnResult } from './types.js';
+import type { AgentBridgeStore } from '../storage/db.js';
+import type { ModelProtocol } from '../storage/db-model-pool.js';
+import type { SecurityAuditRepo } from '../storage/db-security-audit.js';
+import {
+  BUILTIN_WORKSPACE_TOOLS,
+  executeBuiltinWorkspaceTool,
+  type UnifiedToolDef,
+} from './builtin-workspace-tools.js';
+import {
+  probeProtocolEndpoint,
+  runAnthropicProtocol,
+  runGeminiNativeProtocol,
+  runOpenAiCompatProtocol,
+  type ResolvedHttpEndpoint,
+} from './protocol-adapters.js';
+import type {
+  AgentProvider,
+  ModelInfo,
+  ProviderCapabilities,
+  ProviderHealth,
+  ProviderTurnContext,
+  ProviderTurnResult,
+} from './types.js';
+
+export interface OpenAiCompatEndpointOverride {
+  id: string;
+  displayName: string;
+  protocol?: ModelProtocol;
+  baseUrl: string;
+  apiKeyEnv: string;
+  model: string;
+  timeoutMs: number;
+  supportsVision: boolean;
+  supportsTools: boolean;
+  enableBuiltinTools?: boolean;
+}
+
+export interface HttpProviderRuntimeDeps {
+  store?: AgentBridgeStore;
+  writes?: WriteService;
+  spawnSubtask?: (
+    parentId: string,
+    input: { title: string; goal?: string; participants?: string[]; isolateWorktree?: boolean }
+  ) => Promise<{ id: string; title: string; depth: number; status: string }>;
+  onToolSpan?: (span: {
+    sessionId: string | null;
+    providerId: string;
+    toolName: string;
+    ok: boolean;
+    durationMs: number;
+    startMs: number;
+    endMs: number;
+    detail?: string;
+  }) => void;
+}
 
 export class OpenAiCompatProvider implements AgentProvider {
-  readonly id = 'openai-compat';
-  readonly displayName = 'OpenAI-Compatible / Local LLM';
-  readonly capabilities = {
-    statefulResume: false,
-    streaming: true,
-    sandboxModes: false,
-    efforts: false,
-    localFiles: false,
-    imageGen: false,
-  };
+  readonly id: string;
+  readonly displayName: string;
+  readonly capabilities: ProviderCapabilities;
 
-  constructor(private readonly externalMcp?: ExternalMcpRegistry) {}
+  constructor(
+    private readonly externalMcp?: ExternalMcpRegistry,
+    private readonly override?: OpenAiCompatEndpointOverride,
+    private readonly securityRepo?: SecurityAuditRepo,
+    private readonly runtime?: HttpProviderRuntimeDeps
+  ) {
+    this.id = override?.id ?? 'openai-compat';
+    this.displayName = override?.displayName ?? 'OpenAI-Compatible / Local LLM';
+    this.capabilities = {
+      statefulResume: false,
+      streaming: true,
+      sandboxModes: false,
+      efforts: false,
+      localFiles: Boolean(override?.enableBuiltinTools !== false && override?.supportsTools !== false),
+      imageGen: false,
+      vision: Boolean(override?.supportsVision),
+    };
+  }
 
-  private resolveHeaders(config: HubConfig): Record<string, string> {
-    const h: Record<string, string> = { 'Content-Type': 'application/json' };
-    const envName = config.openaiCompat.apiKeyEnv || 'OPENAI_COMPAT_API_KEY';
-    const key = process.env[envName];
-    if (key) h.Authorization = `Bearer ${key}`;
-    return h;
+  private resolveEndpoint(config: HubConfig): ResolvedHttpEndpoint {
+    if (this.override) {
+      return {
+        id: this.id,
+        protocol: this.override.protocol ?? 'openai_compat',
+        baseUrl: this.override.baseUrl.replace(/\/+$/, ''),
+        apiKeyEnv: this.override.apiKeyEnv,
+        defaultModel: this.override.model,
+        timeoutMs: this.override.timeoutMs,
+        supportsVision: this.override.supportsVision,
+        supportsTools: this.override.supportsTools,
+        enableBuiltinTools: this.override.enableBuiltinTools !== false,
+      };
+    }
+    return {
+      id: this.id,
+      protocol: 'openai_compat',
+      baseUrl: config.openaiCompat.baseUrl.replace(/\/+$/, ''),
+      apiKeyEnv: config.openaiCompat.apiKeyEnv || 'OPENAI_COMPAT_API_KEY',
+      defaultModel: config.openaiCompat.model,
+      timeoutMs: config.openaiCompat.timeoutMs,
+      supportsVision: false,
+      supportsTools: true,
+      enableBuiltinTools: false,
+    };
   }
 
   async checkHealth(config: HubConfig, signal?: AbortSignal): Promise<ProviderHealth> {
-    const base = config.openaiCompat.baseUrl.replace(/\/+$/, '');
-    const check = validateOutboundUrl(base, { allowLoopback: true });
+    const ep = this.resolveEndpoint(config);
+    const check = validateOutboundUrl(ep.baseUrl, { allowLoopback: true });
     if (!check.ok) {
       return {
         providerId: this.id,
@@ -37,83 +122,29 @@ export class OpenAiCompatProvider implements AgentProvider {
         error: check.error,
       };
     }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    const onExt = () => controller.abort();
-    signal?.addEventListener('abort', onExt, { once: true });
-    try {
-      const resp = await fetch(`${base}/models`, {
-        headers: this.resolveHeaders(config),
-        signal: controller.signal,
-      });
-      if (!resp.ok) {
-        return {
-          providerId: this.id,
-          installed: true,
-          online: false,
-          version: null,
-          error: `HTTP ${resp.status}`,
-        };
-      }
-      const data = (await resp.json().catch(() => ({}))) as { data?: Array<{ id?: string }> };
-      return {
-        providerId: this.id,
-        installed: true,
-        online: true,
-        version: `${data.data?.length ?? 0} models`,
-        transport: 'http-sse',
-        error: null,
-      };
-    } catch (err) {
-      return {
-        providerId: this.id,
-        installed: true,
-        online: false,
-        version: null,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onExt);
-    }
+    const { health } = await probeProtocolEndpoint(ep, config, signal);
+    return health;
   }
 
   async listModels(config: HubConfig): Promise<ModelInfo[]> {
-    const base = config.openaiCompat.baseUrl.replace(/\/+$/, '');
-    const check = validateOutboundUrl(base, { allowLoopback: true });
-    if (!check.ok) return [{ id: config.openaiCompat.model, label: config.openaiCompat.model, source: 'config' }];
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    try {
-      const resp = await fetch(`${base}/models`, {
-        headers: this.resolveHeaders(config),
-        signal: controller.signal,
-      });
-      if (!resp.ok) return [{ id: config.openaiCompat.model, label: config.openaiCompat.model, source: 'config' }];
-      const data = (await resp.json().catch(() => ({}))) as { data?: Array<{ id?: string }> };
-      const list = (data.data || [])
-        .map((m) => String(m?.id || '').trim())
-        .filter(Boolean)
-        .map((id) => ({ id, label: id, source: 'remote' as const }));
-      return list.length > 0 ? list : [{ id: config.openaiCompat.model, label: config.openaiCompat.model, source: 'config' }];
-    } catch {
-      return [{ id: config.openaiCompat.model, label: config.openaiCompat.model, source: 'config' }];
-    } finally {
-      clearTimeout(timer);
-    }
+    const ep = this.resolveEndpoint(config);
+    const fallback: ModelInfo[] = [{ id: ep.defaultModel, label: ep.defaultModel, source: 'config' }];
+    const check = validateOutboundUrl(ep.baseUrl, { allowLoopback: true });
+    if (!check.ok) return fallback;
+    const { models } = await probeProtocolEndpoint(ep, config);
+    return models.length > 0 ? models : fallback;
   }
 
   async runTurn(ctx: ProviderTurnContext): Promise<ProviderTurnResult> {
     const started = Date.now();
-    const base = ctx.config.openaiCompat.baseUrl.replace(/\/+$/, '');
-    const model = (ctx.model !== undefined ? ctx.model : ctx.config.openaiCompat.model).trim();
-    const check = validateOutboundUrl(base, { allowLoopback: true });
+    const ep = this.resolveEndpoint(ctx.config);
+    const model = (ctx.model !== undefined ? ctx.model : ep.defaultModel).trim();
+    const check = validateOutboundUrl(ep.baseUrl, { allowLoopback: true });
     if (!check.ok) {
       return {
         ok: false,
         providerId: this.id,
-        transport: 'http-sse',
+        transport: `${ep.protocol}-http`,
         text: '',
         stderr: check.error,
         exitCode: 1,
@@ -124,170 +155,142 @@ export class OpenAiCompatProvider implements AgentProvider {
       };
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error('timeout')), ctx.timeoutMs ?? ctx.config.openaiCompat.timeoutMs);
-    const onExt = () => controller.abort(new Error('aborted'));
-    ctx.signal?.addEventListener('abort', onExt, { once: true });
-
-    try {
-      // M9: Optional read-only External MCP tool-calling bridge (max 2 hops; gracefully falls back to streaming)
-      const mcpTools = this.externalMcp?.listAvailableReadOnlyTools() || [];
-      if (mcpTools.length > 0 && this.externalMcp) {
-        const fnMap = new Map<string, { serverId: string; toolName: string }>();
-        const openAiTools = mcpTools.map((entry, idx) => {
-          const fnName = `mcp_${idx}_${entry.tool.name.replace(/[^a-zA-Z0-9_-]/g, '_')}`.slice(0, 64);
-          fnMap.set(fnName, { serverId: entry.serverId, toolName: entry.tool.name });
-          return {
-            type: 'function',
-            function: {
-              name: fnName,
-              description: `[${entry.serverName}] ${entry.tool.description || entry.tool.name}`,
-              parameters: entry.tool.inputSchema || { type: 'object', properties: {} },
-            },
-          };
+    // M18: Outbound LLM DLP scan & redaction/block guard (shared across all 3 protocols)
+    let effectivePrompt = ctx.prompt;
+    if (this.securityRepo) {
+      const dlpPolicy: DlpPolicy = this.securityRepo.getDlpPolicy();
+      const scan = scanAndRedactText(ctx.prompt, dlpPolicy, { isLoopbackTarget: isLoopbackUrl(ep.baseUrl) });
+      if (scan.totalMatches > 0) {
+        this.securityRepo.recordDlpEvent({
+          source: 'llm_outbound',
+          action: scan.blocked ? 'blocked' : scan.redacted ? 'redacted' : 'audited',
+          target: this.id,
+          categories: scan.hits.map((h) => h.category),
+          matchCount: scan.totalMatches,
         });
-
-        const messages: Array<Record<string, unknown>> = [{ role: 'user', content: ctx.prompt }];
-        let totalIn = 0;
-        let totalOut = 0;
-        let handledByToolLoop = false;
-        let finalContent = '';
-
-        for (let hop = 0; hop < 3; hop += 1) {
-          const tResp = await fetch(`${base}/chat/completions`, {
-            method: 'POST',
-            headers: this.resolveHeaders(ctx.config),
-            signal: controller.signal,
-            body: JSON.stringify({
-              model,
-              stream: false,
-              messages,
-              ...(hop < 2 ? { tools: openAiTools, tool_choice: 'auto' } : {}),
-            }),
-          });
-          if (!tResp.ok) break; // fall back to standard streaming path if local model rejects tools
-          const data = (await tResp.json().catch(() => null)) as any;
-          const choiceMsg = data?.choices?.[0]?.message;
-          if (!choiceMsg) break;
-          if (data?.usage) {
-            totalIn += Number(data.usage.prompt_tokens || 0);
-            totalOut += Number(data.usage.completion_tokens || 0);
-          }
-
-          const toolCalls = Array.isArray(choiceMsg.tool_calls) ? choiceMsg.tool_calls : [];
-          if (toolCalls.length === 0 || hop >= 2) {
-            finalContent = String(choiceMsg.content || '').trim();
-            handledByToolLoop = Boolean(finalContent);
-            break;
-          }
-
-          messages.push(choiceMsg);
-          for (const tc of toolCalls.slice(0, 4)) {
-            const mapped = fnMap.get(String(tc?.function?.name || ''));
-            let toolOutput = 'Tool not found';
-            if (mapped) {
-              try {
-                const parsedArgs =
-                  typeof tc.function.arguments === 'string' && tc.function.arguments.trim()
-                    ? (JSON.parse(tc.function.arguments) as Record<string, unknown>)
-                    : {};
-                ctx.onStream?.({ type: 'status', text: `调用外部 MCP 工具 ${mapped.toolName}...`, stream: 'status' });
-                const callRes = await this.externalMcp.callTool(mapped.serverId, mapped.toolName, parsedArgs);
-                toolOutput = callRes.text || JSON.stringify(callRes.content);
-              } catch (toolErr) {
-                toolOutput = `Error: ${toolErr instanceof Error ? toolErr.message : String(toolErr)}`;
-              }
-            }
-            messages.push({
-              role: 'tool',
-              tool_call_id: String(tc.id || `call_${hop}`),
-              content: toolOutput.slice(0, 6000),
-            });
-          }
-        }
-
-        if (handledByToolLoop) {
-          ctx.onStream?.({ type: 'delta', text: finalContent, stream: 'delta' });
+        if (scan.blocked) {
+          const cats = scan.hits.map((h) => h.category).join(', ');
           return {
-            ok: true,
+            ok: false,
             providerId: this.id,
-            transport: 'http-mcp-tools',
-            text: finalContent,
-            stderr: '',
-            exitCode: 0,
+            transport: 'dlp-guard',
+            text: '',
+            stderr: `DLP 策略拦截出站敏感内容 (${cats})`,
+            exitCode: 1,
             durationMs: Date.now() - started,
             cwd: ctx.cwd,
             model,
-            inputTokens: totalIn || null,
-            outputTokens: totalOut || null,
-            error: null,
+            error: `策略拦截: DLP 检测到敏感密钥/凭据 (${cats})，已阻断发往 ${this.id}`,
           };
         }
+        effectivePrompt = scan.text;
       }
+    }
 
-      const resp = await fetch(`${base}/chat/completions`, {
-        method: 'POST',
-        headers: this.resolveHeaders(ctx.config),
-        signal: controller.signal,
-        body: JSON.stringify({
-          model,
-          stream: true,
-          stream_options: { include_usage: true },
-          messages: [{ role: 'user', content: ctx.prompt }],
-        }),
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('timeout')), ctx.timeoutMs ?? ep.timeoutMs);
+    const onExt = () => controller.abort(new Error('aborted'));
+    ctx.signal?.addEventListener('abort', onExt, { once: true });
+
+    // Assemble combined toolset: Built-in Workspace Tools (5 read-only + 1 WriteService-guarded propose_patch) + External MCP read-only tools
+    const unifiedTools: UnifiedToolDef[] = [];
+    const builtinNames = new Set<string>();
+    const mcpMap = new Map<string, { serverId: string; toolName: string }>();
+
+    if (ep.supportsTools && ep.enableBuiltinTools) {
+      for (const bt of BUILTIN_WORKSPACE_TOOLS) {
+        if (bt.name === 'ws_propose_patch' && !this.runtime?.writes) continue;
+        unifiedTools.push(bt);
+        builtinNames.add(bt.name);
+      }
+    }
+    if (ep.supportsTools && this.externalMcp) {
+      const mcpTools = this.externalMcp.listAvailableReadOnlyTools() || [];
+      mcpTools.forEach((entry, idx) => {
+        const fnName = `mcp_${idx}_${entry.tool.name.replace(/[^a-zA-Z0-9_-]/g, '_')}`.slice(0, 64);
+        mcpMap.set(fnName, { serverId: entry.serverId, toolName: entry.tool.name });
+        unifiedTools.push({
+          name: fnName,
+          description: `[${entry.serverName}] ${entry.tool.description || entry.tool.name}`,
+          parameters: (entry.tool.inputSchema || { type: 'object', properties: {} }) as Record<string, unknown>,
+        });
       });
-      if (!resp.ok || !resp.body) {
-        const errBody = await resp.text().catch(() => '');
-        throw new Error(`HTTP ${resp.status}: ${errBody.slice(0, 300)}`);
-      }
+    }
 
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buf = '';
-      let fullText = '';
-      let inputTokens: number | null = null;
-      let outputTokens: number | null = null;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split('\n');
-        buf = lines.pop() ?? '';
-        for (const raw of lines) {
-          const line = raw.trim();
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === '[DONE]') continue;
-          try {
-            const ev = JSON.parse(payload) as any;
-            const delta = ev.choices?.[0]?.delta?.content;
-            if (typeof delta === 'string' && delta) {
-              fullText += delta;
-              ctx.onStream?.({ type: 'delta', text: delta, stream: 'delta' });
-            }
-            if (ev.usage) {
-              inputTokens = Number(ev.usage.prompt_tokens || 0) || null;
-              outputTokens = Number(ev.usage.completion_tokens || 0) || null;
-            }
-          } catch {}
+    const executeTool = async (name: string, args: Record<string, unknown>): Promise<string> => {
+      const t0 = Date.now();
+      let ok = true;
+      let out = '';
+      try {
+        if (builtinNames.has(name)) {
+          ctx.onStream?.({ type: 'status', text: `执行内置工作区工具 ${name}...`, stream: 'status' });
+          out = await executeBuiltinWorkspaceTool(name, args, {
+            cwd: ctx.cwd,
+            config: ctx.config,
+            sessionId: ctx.sessionMeta?.sessionId ?? null,
+            store: this.runtime?.store,
+            writes: this.runtime?.writes,
+            security: this.securityRepo,
+            requestedBy: this.id,
+            spawnSubtask: this.runtime?.spawnSubtask,
+          });
+        } else if (mcpMap.has(name) && this.externalMcp) {
+          const mapped = mcpMap.get(name)!;
+          ctx.onStream?.({ type: 'status', text: `调用外部 MCP 工具 ${mapped.toolName}...`, stream: 'status' });
+          const res = await this.externalMcp.callTool(mapped.serverId, mapped.toolName, args);
+          out = res.text || JSON.stringify(res.content);
+        } else {
+          ok = false;
+          out = `Tool not found: ${name}`;
         }
+      } catch (err) {
+        ok = false;
+        out = `Error: ${err instanceof Error ? err.message : String(err)}`;
       }
-
-      const finalText = fullText.trim();
-      return {
-        ok: Boolean(finalText),
+      const t1 = Date.now();
+      this.runtime?.onToolSpan?.({
+        sessionId: ctx.sessionMeta?.sessionId ?? null,
         providerId: this.id,
-        transport: 'http-sse',
-        text: finalText,
+        toolName: name,
+        ok,
+        durationMs: Math.max(1, t1 - t0),
+        startMs: t0,
+        endMs: t1,
+        detail: out.slice(0, 160),
+      });
+      return out;
+    };
+
+    try {
+      const execParams = {
+        ep,
+        model,
+        prompt: effectivePrompt,
+        ctx,
+        signal: controller.signal,
+        tools: unifiedTools,
+        executeTool,
+      };
+      const out =
+        ep.protocol === 'anthropic'
+          ? await runAnthropicProtocol(execParams)
+          : ep.protocol === 'gemini_native'
+            ? await runGeminiNativeProtocol(execParams)
+            : await runOpenAiCompatProtocol(execParams);
+
+      return {
+        ok: Boolean(out.text),
+        providerId: this.id,
+        transport: out.transport,
+        text: out.text,
         stderr: '',
-        exitCode: finalText ? 0 : 1,
+        exitCode: out.text ? 0 : 1,
         durationMs: Date.now() - started,
         cwd: ctx.cwd,
         model,
-        inputTokens,
-        outputTokens,
-        error: finalText ? null : 'OpenAI-Compatible 模型返回空内容',
+        inputTokens: out.inputTokens,
+        outputTokens: out.outputTokens,
+        error: out.text ? null : `${ep.protocol} 模型返回空内容`,
       };
     } catch (err) {
       const aborted = Boolean(ctx.signal?.aborted);
@@ -295,7 +298,7 @@ export class OpenAiCompatProvider implements AgentProvider {
       return {
         ok: false,
         providerId: this.id,
-        transport: 'http-sse',
+        transport: `${ep.protocol}-sse`,
         text: '',
         stderr: msg,
         exitCode: aborted ? 130 : 1,
@@ -304,7 +307,7 @@ export class OpenAiCompatProvider implements AgentProvider {
         model,
         aborted,
         timedOut: /timeout/i.test(msg),
-        error: aborted ? 'OpenAI-Compatible 任务已被用户中止' : msg,
+        error: aborted ? `${ep.protocol} 任务已被用户中止` : msg,
       };
     } finally {
       clearTimeout(timer);

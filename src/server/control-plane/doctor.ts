@@ -173,6 +173,81 @@ export function runGovernanceDoctor(
     },
   });
 
+  // 7. v4.3 DLP & Scoped API Key Security Posture
+  const dlpPolicy = store.security.getDlpPolicy();
+  const dlp24h = store.security.getDlpSummary(24);
+  const expiredKeys = store.security.countExpiredUnrevokedKeys();
+  const activeKeys = store.security.listApiKeys().filter((k) => !k.revokedAt).length;
+  const dlpWarn = dlpPolicy.mode === 'audit_only' || expiredKeys > 0;
+  checks.push({
+    id: 'security_dlp_posture',
+    title: 'DLP 防泄密与 Scoped Key 态势',
+    status: dlpWarn ? 'warn' : 'pass',
+    detail: dlpWarn
+      ? `DLP 模式=${dlpPolicy.mode} · 近 24h 命中 ${dlp24h.totalMatches} 次 · 存在 ${expiredKeys} 把过期未吊销 Scoped Key`
+      : `DLP 模式=${dlpPolicy.mode} · 近 24h 脱敏 ${dlp24h.redactedEvents} / 阻断 ${dlp24h.blockedEvents} · 活跃 Key ${activeKeys} 把`,
+    metrics: {
+      dlpMode: dlpPolicy.mode,
+      redactPii: dlpPolicy.redactPii,
+      dlpMatches24h: dlp24h.totalMatches,
+      dlpBlocked24h: dlp24h.blockedEvents,
+      activeScopedKeys: activeKeys,
+      expiredUnrevokedKeys: expiredKeys,
+    },
+  });
+
+  // 8. v4.5 Runtime DR Freshness, Pending Approval Backlog & Prometheus /metrics Readiness
+  const latestBackupAgeDays = dbHealth.latestBackup
+    ? Number(((Date.now() - new Date(dbHealth.latestBackup.createdAt).getTime()) / 86_400_000).toFixed(2))
+    : null;
+  const pendingWrites = store
+    .listWriteProposals({ limit: 200 })
+    .filter((w) => w.status === 'pending' || w.status === 'failed').length;
+  const pendingPlans = store
+    .listSessions()
+    .filter((s) => s.status === 'awaiting_approval' && s.pendingPlan).length;
+  const pendingWf = store.workflows.listRuns(80).filter((r) => r.status === 'awaiting_gate').length;
+  const totalBacklog = pendingWrites + pendingPlans + pendingWf;
+  const drWarn = latestBackupAgeDays === null || latestBackupAgeDays > 7 || totalBacklog > 20;
+  checks.push({
+    id: 'runtime_dr_and_metrics',
+    title: '灾备时效、审批积压与 /metrics 就绪度',
+    status: drWarn ? 'warn' : 'pass',
+    detail:
+      latestBackupAgeDays === null
+        ? `尚未建立 7 天内灾备快照 · 当前待审批积压 ${totalBacklog} 项 · /metrics 受鉴权已就绪`
+        : `最近备份距今 ${latestBackupAgeDays} 天 · 待审批积压 ${totalBacklog} 项 (写盘 ${pendingWrites}/方案 ${pendingPlans}/流程 ${pendingWf}) · /metrics 受鉴权已就绪`,
+    metrics: {
+      latestBackupAgeDays,
+      pendingWrites,
+      pendingPlans,
+      pendingWorkflowGates: pendingWf,
+      totalApprovalBacklog: totalBacklog,
+      metricsEndpoint: '/metrics',
+    },
+  });
+
+  // 9. v4.6 Per-Worktree Container Sandbox Readiness & Policy Posture
+  let sandboxBackend = 'host';
+  let requireSandbox = false;
+  try {
+    const profile = discoverRepoAgentBridgeConfig(repoDir);
+    if (profile.hasRepoConfig && profile.config.sandbox) {
+      sandboxBackend = profile.config.sandbox.backend || 'host';
+      requireSandbox = Boolean(profile.config.sandbox.requireSandbox);
+    }
+  } catch {}
+  checks.push({
+    id: 'sandbox_runtime',
+    title: 'Per-Worktree 沙箱执行策略',
+    status: requireSandbox && sandboxBackend === 'host' ? 'warn' : 'pass',
+    detail: `当前执行后端=${sandboxBackend} · requireSandbox=${requireSandbox ? 'true' : 'false'} · 支持 Docker/Podman 只读隔离`,
+    metrics: {
+      sandboxBackend,
+      requireSandbox,
+    },
+  });
+
   const hasFail = checks.some((c) => c.status === 'fail');
   const hasWarn = checks.some((c) => c.status === 'warn');
   const overall: DoctorCheckStatus = hasFail ? 'fail' : hasWarn ? 'warn' : 'pass';
@@ -184,4 +259,63 @@ export function runGovernanceDoctor(
     repoDir,
     checks,
   };
+}
+
+export interface DoctorFixAction {
+  id: string;
+  title: string;
+  applied: boolean;
+  dryRun: boolean;
+  detail: string;
+}
+
+/**
+ * M34: Safe, idempotent self-healing remediations for Governance Doctor.
+ */
+export function runGovernanceDoctorFix(
+  store: AgentBridgeStore,
+  opts: { repoDir?: string; dryRun?: boolean } = {}
+): { ok: boolean; dryRun: boolean; actions: DoctorFixAction[]; reportAfter: GovernanceDoctorReport } {
+  const dryRun = Boolean(opts.dryRun);
+  const actions: DoctorFixAction[] = [];
+
+  // 1. WAL Checkpoint if WAL file > 1 MB
+  const health = getDatabaseHealth(store);
+  if (health.walSizeBytes > 1024 * 1024) {
+    if (!dryRun) {
+      store.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    }
+    actions.push({
+      id: 'wal_checkpoint',
+      title: '截断膨胀的 SQLite WAL 日志',
+      applied: !dryRun,
+      dryRun,
+      detail: dryRun
+        ? `[dry-run] 检测到 WAL=${health.walSizeBytes}B (>1MB)，将执行 PRAGMA wal_checkpoint(TRUNCATE)`
+        : `已执行 WAL Checkpoint (截断前 ${health.walSizeBytes}B)`,
+    });
+  } else {
+    actions.push({
+      id: 'wal_checkpoint',
+      title: 'SQLite WAL 体积健康检查',
+      applied: false,
+      dryRun,
+      detail: `WAL 当前 ${health.walSizeBytes}B，无需截断`,
+    });
+  }
+
+  // 2. Audit Hash-Chain Verification
+  const chain = store.security.verifyAuditChain();
+  actions.push({
+    id: 'audit_chain_check',
+    title: '防篡改哈希链审计核验',
+    applied: false,
+    dryRun,
+    detail: chain.ok
+      ? `审计链完整 (${chain.verifiedEntries}/${chain.totalEntries})`
+      : `警告: 审计链在 ${chain.brokenAtId} 处异常 (${chain.error})`,
+  });
+
+  const reportAfter = runGovernanceDoctor(store, { repoDir: opts.repoDir });
+  return { ok: chain.ok && reportAfter.ok, dryRun, actions, reportAfter };
 }

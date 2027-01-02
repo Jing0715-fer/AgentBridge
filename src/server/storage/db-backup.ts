@@ -48,7 +48,16 @@ export interface DatabaseHealthSummary {
   latestBackup: HotBackupMetadata | null;
 }
 
+export interface RestoreHotBackupResult {
+  ok: true;
+  restoredFrom: string;
+  targetDbPath: string;
+  preRestoreBackup: HotBackupMetadata | null;
+  verification: VerifyHotBackupResult;
+}
+
 const SAFE_BACKUP_FILENAME = /^[a-zA-Z0-9._-]+\.db$/;
+const REQUIRED_CORE_TABLES = ['sessions', 'messages', 'config_kv'];
 
 function fileSizeOrZero(filePath: string): number {
   try {
@@ -206,19 +215,11 @@ export function createHotBackup(
   };
 }
 
-/**
- * v4.0: Verifies a hot backup's SHA-256 sidecar checksum and runs read-only SQLite PRAGMA integrity_check.
- */
-export function verifyHotBackup(store: AgentBridgeStore, filename: string): VerifyHotBackupResult {
-  if (!SAFE_BACKUP_FILENAME.test(filename)) {
-    throw new Error('非法的备份文件名');
-  }
-  const dir = getBackupsDir(store);
-  const fullPath = path.join(dir, filename);
+export function verifyBackupFileAtPath(fullPath: string): VerifyHotBackupResult {
+  const filename = path.basename(fullPath);
   if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
-    throw new Error(`备份文件不存在: ${filename}`);
+    throw new Error(`备份文件不存在: ${fullPath}`);
   }
-
   const sizeBytes = fs.statSync(fullPath).size;
   const actualSha = sha256File(fullPath);
   const shaPath = `${fullPath}.sha256`;
@@ -236,16 +237,22 @@ export function verifyHotBackup(store: AgentBridgeStore, filename: string): Veri
   let integrityOk = false;
   let integrityMessage = '';
   let tableCount = 0;
+  let hasCoreTables = false;
   let roDb: DatabaseSync | null = null;
   try {
     roDb = new DatabaseSync(fullPath, { readOnly: true });
     const checkRow = roDb.prepare('PRAGMA integrity_check').get() as { integrity_check?: string } | undefined;
     integrityMessage = String(checkRow?.integrity_check || 'unknown');
     integrityOk = integrityMessage.toLowerCase() === 'ok';
-    const tblRow = roDb.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table'").get() as
-      | { c?: number }
-      | undefined;
-    tableCount = Number(tblRow?.c || 0);
+    const tables = (
+      roDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name?: string }>
+    ).map((r) => String(r.name || ''));
+    tableCount = tables.length;
+    hasCoreTables = REQUIRED_CORE_TABLES.every((t) => tables.includes(t));
+    if (integrityOk && !hasCoreTables) {
+      integrityOk = false;
+      integrityMessage = `missing core tables (${REQUIRED_CORE_TABLES.filter((t) => !tables.includes(t)).join(', ')})`;
+    }
   } catch (err) {
     integrityOk = false;
     integrityMessage = err instanceof Error ? err.message : String(err);
@@ -266,4 +273,110 @@ export function verifyHotBackup(store: AgentBridgeStore, filename: string): Veri
     tableCount,
     sizeBytes,
   };
+}
+
+/**
+ * v4.0: Verifies a hot backup's SHA-256 sidecar checksum and runs read-only SQLite PRAGMA integrity_check.
+ */
+export function verifyHotBackup(store: AgentBridgeStore, filename: string): VerifyHotBackupResult {
+  if (!SAFE_BACKUP_FILENAME.test(filename)) {
+    throw new Error('非法的备份文件名');
+  }
+  const dir = getBackupsDir(store);
+  return verifyBackupFileAtPath(path.join(dir, filename));
+}
+
+/**
+ * v4.5 M30: Offline verified disaster-recovery restore.
+ * Enforces `confirm: true`, SHA-256 + PRAGMA integrity_check + core table checks,
+ * creates an automatic `pre-restore-*.db` safety snapshot of current DB, then replaces atomically.
+ */
+export function restoreSqliteFileOffline(opts: {
+  dataDir: string;
+  backupFile: string;
+  confirm: boolean;
+}): RestoreHotBackupResult {
+  if (!opts.confirm) {
+    throw new Error('灾难恢复属于高危覆盖操作，必须显式传入 confirm: true (--confirm)');
+  }
+  const dataDir = path.resolve(opts.dataDir);
+  const backupsDir = path.join(dataDir, 'backups');
+  const candidate = path.isAbsolute(opts.backupFile) || opts.backupFile.includes(path.sep) || opts.backupFile.includes('/')
+    ? path.resolve(opts.backupFile)
+    : path.join(backupsDir, opts.backupFile);
+
+  if (!candidate.endsWith('.db')) {
+    throw new Error('备份文件必须以 .db 结尾');
+  }
+  const verification = verifyBackupFileAtPath(candidate);
+  if (!verification.ok) {
+    throw new Error(
+      `备份校验失败，已拒绝恢复 (sha256Valid=${verification.sha256Valid}, integrity=${verification.integrityMessage})`
+    );
+  }
+
+  fs.mkdirSync(backupsDir, { recursive: true });
+  const targetDbPath = path.join(dataDir, 'agentbridge.db');
+  let preRestoreBackup: HotBackupMetadata | null = null;
+
+  if (fs.existsSync(targetDbPath)) {
+    let curDb: DatabaseSync | null = null;
+    try {
+      curDb = new DatabaseSync(targetDbPath);
+      curDb.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+    } catch {
+      // Best-effort checkpoint if current DB is degraded
+    } finally {
+      try {
+        curDb?.close();
+      } catch {}
+    }
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    const preName = `pre-restore-${ts}.db`;
+    const prePath = path.join(backupsDir, preName);
+    fs.copyFileSync(targetDbPath, prePath);
+    const preSha = sha256File(prePath);
+    fs.writeFileSync(`${prePath}.sha256`, `${preSha}  ${preName}\n`, 'utf8');
+    const st = fs.statSync(prePath);
+    preRestoreBackup = { filename: preName, sizeBytes: st.size, sha256: preSha, createdAt: st.mtime.toISOString() };
+  }
+
+  // Remove stale WAL/SHM sidecars before swapping main database file
+  for (const suffix of ['-wal', '-shm']) {
+    const sidecar = `${targetDbPath}${suffix}`;
+    if (fs.existsSync(sidecar)) {
+      fs.unlinkSync(sidecar);
+    }
+  }
+
+  const tmpDest = `${targetDbPath}.restoring-${Date.now()}`;
+  fs.copyFileSync(candidate, tmpDest);
+  fs.renameSync(tmpDest, targetDbPath);
+
+  const postVerify = verifyBackupFileAtPath(targetDbPath);
+  if (!postVerify.integrityOk) {
+    throw new Error(`恢复后完整性复验失败: ${postVerify.integrityMessage}`);
+  }
+
+  return {
+    ok: true,
+    restoredFrom: candidate,
+    targetDbPath,
+    preRestoreBackup,
+    verification,
+  };
+}
+
+export function restoreHotBackup(
+  store: AgentBridgeStore,
+  filenameOrPath: string,
+  opts: { confirm: boolean }
+): RestoreHotBackupResult {
+  if (!opts.confirm) {
+    throw new Error('灾难恢复必须显式传入 confirm: true');
+  }
+  const dataDir = store.dataDir;
+  // Close active handle cleanly before atomic swap
+  store.close();
+  return restoreSqliteFileOffline({ dataDir, backupFile: filenameOrPath, confirm: true });
 }

@@ -2,17 +2,20 @@ import type { Delivery, Message, Session } from '../../shared/schemas.js';
 import { buildAgentContextPack, formatContextTraceStats } from '../context/context-engine.js';
 import { parseStructuredWriteBlocks } from '../policy/patch-engine.js';
 import type { WriteService } from '../policy/write-service.js';
+import type { ModelPoolRouter } from '../providers/pool-router.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import {
   isFailoverEligibleResult,
   ProviderResilienceManager,
 } from '../providers/resilience.js';
+import { prepareAttachmentsForProvider } from '../providers/vision-relay.js';
 import type { ActiveTurnRegistry } from '../runners/process-runner.js';
 import { resolveSafeWorkingDir } from '../security/policy.js';
 import { safeWebhookPost } from '../security/ssrf.js';
 import type { SseBroker } from '../sse/broker.js';
 import type { AgentBridgeStore } from '../storage/db.js';
 import { recordTurnTelemetry } from '../telemetry/metrics-budget.js';
+import { recordSessionSpan } from '../telemetry/otlp-exporter.js';
 import { nowIso, uid } from '../utils/ids.js';
 import { deriveQuickTitle, extractAiTitle } from './directive-parser.js';
 
@@ -46,7 +49,8 @@ export class DeliveryDispatcher {
     private readonly writes: WriteService,
     private readonly sse: SseBroker,
     private readonly callbacks: DispatcherCallbacks,
-    resilience?: ProviderResilienceManager
+    resilience?: ProviderResilienceManager,
+    private readonly modelPool?: ModelPoolRouter
   ) {
     this.resilience = resilience ?? new ProviderResilienceManager();
   }
@@ -103,7 +107,11 @@ export class DeliveryDispatcher {
         continue;
       }
 
-      const provider = this.providers.get(agent.providerId);
+      const resolvedProviderId =
+        this.modelPool && agent.providerId.startsWith('pool:auto')
+          ? this.modelPool.resolveAutoProviderId(agent.providerId) || agent.providerId
+          : agent.providerId;
+      const provider = this.providers.get(resolvedProviderId);
       if (provider) {
         void this.dispatchToProvider(agent.id, provider.id, msg, expectedEpoch);
         continue;
@@ -271,16 +279,33 @@ export class DeliveryDispatcher {
           }
         }
 
-        const invokeProvider = (targetProv: typeof provider, targetId: string, useFullContext: boolean) =>
-          targetProv.runTurn({
-            prompt: useFullContext ? composePrompt(fullPack.contextText) : finalPrompt,
-            fallbackFullPrompt: composePrompt(fullPack.contextText),
+        const invokeProvider = async (targetProv: typeof provider, targetId: string, useFullContext: boolean) => {
+          const attPack = await prepareAttachmentsForProvider({
+            store: this.store,
+            providers: this.providers,
+            modelPool: this.modelPool,
+            sse: this.sse,
+            config,
+            targetProviderId: targetId,
+            msg,
+            cwd,
+            signal: controller.signal,
+          });
+          const baseFiles = Array.isArray(msg.payload?.files) ? (msg.payload.files as string[]) : [];
+          const mergedFiles = Array.from(new Set([...baseFiles, ...attPack.localFilePaths]));
+          const basePrompt = useFullContext ? composePrompt(fullPack.contextText) : finalPrompt;
+          const fallbackPrompt = composePrompt(fullPack.contextText);
+
+          return targetProv.runTurn({
+            prompt: `${basePrompt}${attPack.promptAppendix}`,
+            fallbackFullPrompt: `${fallbackPrompt}${attPack.promptAppendix}`,
             cwd,
             config,
             permissionTier: config.writePolicy.mode,
             model:
               targetId === 'gemini-web' && agentId === 'gemini' ? sess?.geminiModel || config.geminiModel : undefined,
             conversationId: targetId === providerId ? existingThreadId : null,
+            attachments: attPack.attachments.length > 0 ? attPack.attachments : undefined,
             signal: controller.signal,
             sessionMeta: sess
               ? {
@@ -292,7 +317,7 @@ export class DeliveryDispatcher {
                   rules: this.callbacks.buildSystemPrompt(sess),
                   geminiMode: sess.geminiMode,
                   geminiConversationUrl: sess.geminiConversationUrl,
-                  files: Array.isArray(msg.payload?.files) ? (msg.payload.files as string[]) : undefined,
+                  files: mergedFiles.length > 0 ? mergedFiles : undefined,
                 }
               : undefined,
             onStream: (ev) => {
@@ -313,6 +338,7 @@ export class DeliveryDispatcher {
               });
             },
           });
+        };
 
         let res = await invokeProvider(activeProvider, activeProviderId, Boolean(failoverInfo));
 
@@ -385,7 +411,7 @@ export class DeliveryDispatcher {
 
         const replyMsgId = res.ok ? uid('msg') : null;
 
-        // Record structured v3.1+ turn telemetry under the actual executed providerId
+        // Record structured v3.1+ turn telemetry & M25 OTLP span under actual executed providerId
         recordTurnTelemetry(this.store, {
           sessionId: sess?.id ?? null,
           messageId: replyMsgId,
@@ -403,6 +429,16 @@ export class DeliveryDispatcher {
           nativeInputTokens: res.inputTokens ?? null,
           nativeOutputTokens: res.outputTokens ?? null,
           errorCode: res.ok ? null : res.aborted ? 'aborted' : res.timedOut ? 'timeout' : `exit_${res.exitCode}`,
+        });
+        const spanEnd = Date.now();
+        recordSessionSpan(this.store, {
+          sessionId: sess?.id ?? null,
+          kind: failoverInfo ? 'failover' : 'agent_turn',
+          name: failoverInfo ? `@${agentId} (${failoverInfo.fromProvider}->${failoverInfo.toProvider})` : `@${agentId} (${activeProviderId})`,
+          status: res.ok ? 'ok' : 'error',
+          startMs: Math.max(0, spanEnd - Math.max(1, res.durationMs || 1)),
+          endMs: spanEnd,
+          attributes: { agentId, providerId: activeProviderId, model: res.model || '', ok: res.ok, replyChars: res.text.length },
         });
 
         const latestAgent = this.store.getAgent(agentId);
@@ -422,7 +458,7 @@ export class DeliveryDispatcher {
 
         del.status = res.ok ? 'delivered' : res.aborted ? 'aborted' : 'failed';
         del.durationMs = res.durationMs;
-        del.error = res.error;
+        del.error = res.error ?? null;
         this.store.upsertDelivery(del);
         this.sse.broadcast('message_updated', this.store.getMessage(msg.id));
 

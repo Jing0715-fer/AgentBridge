@@ -10,6 +10,7 @@ import {
 } from '../security/path-guard.js';
 import { evaluateWriteAccess, getWorkspaceDirs } from '../security/policy.js';
 import { safeWebhookPost } from '../security/ssrf.js';
+import { dispatchApprovalRequiredWebhook } from '../control-plane/chatops-approvals.js';
 import type { SseBroker } from '../sse/broker.js';
 import type { AgentBridgeStore } from '../storage/db.js';
 import { nowIso, sha256, uid } from '../utils/ids.js';
@@ -180,7 +181,7 @@ export class WriteService {
       return proposal;
     }
 
-    // Pending human approval -> broadcast SSE + optional webhook notification (ONLY when actually pending!)
+    // Pending human approval -> broadcast SSE + outbound approval.required webhook + optional notifyWebhookUrl
     this.sse.broadcast('write_proposal_created', proposal);
     this.addAuditTrace(
       'warn',
@@ -189,6 +190,15 @@ export class WriteService {
         ? `系统/敏感目录保护触发（转为人工审批）：@${proposal.requestedBy} 请求写入 ${canonicalTarget}`
         : `待审批本地写入 (${proposal.kind})：@${proposal.requestedBy} → ${canonicalTarget}`
     );
+    void dispatchApprovalRequiredWebhook(this.store, {
+      kind: 'write',
+      targetId: proposal.id,
+      sessionId: proposal.sessionId,
+      title: `待审批写入: ${path.basename(canonicalTarget)}`,
+      summary: `@${proposal.requestedBy} 请求 ${proposal.kind} 写入 ${canonicalTarget}`,
+      approveAction: 'approve_write',
+      rejectAction: 'reject_write',
+    }).catch(() => {});
 
     if (config.notifyWebhookUrl) {
       const mobileLink = `${this.publicBaseUrl()}/mobile`;

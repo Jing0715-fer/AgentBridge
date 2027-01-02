@@ -319,7 +319,7 @@ describe('v4.1 M9: External MCP Registry, Live Probe & Read-Only Guardrail', () 
     assert.equal(createdRes.status, 201);
     const srv = (await createdRes.json()) as { id: string };
 
-    // Live probe discovers all 11 read-only tools
+    // Live probe discovers all 17 read-only tools (11 core + 6 v4.2/v4.3)
     const probeRes = await fetch(`${hub.url}/api/mcp/external/${srv.id}/probe`, {
       method: 'POST',
       headers: authHeader,
@@ -327,7 +327,7 @@ describe('v4.1 M9: External MCP Registry, Live Probe & Read-Only Guardrail', () 
     assert.equal(probeRes.status, 200);
     const probed = (await probeRes.json()) as { lastStatus: string; cachedTools: Array<{ name: string }> };
     assert.equal(probed.lastStatus, 'online');
-    assert.equal(probed.cachedTools.length, 11);
+    assert.equal(probed.cachedTools.length, 17);
 
     // Safe read-only tool invocation succeeds
     const callOk = await fetch(`${hub.url}/api/mcp/external/${srv.id}/call`, {

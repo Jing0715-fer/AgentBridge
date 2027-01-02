@@ -7,22 +7,34 @@ import { bodyLimit } from 'hono/body-limit';
 import type { AppContext } from './app-context.js';
 import { SchedulerEngine } from './control-plane/scheduler-engine.js';
 import { ControlPlaneTriggerEngine } from './control-plane/trigger-engine.js';
+import { EvalEngine } from './evals/eval-engine.js';
 import { DeliveryService } from './git/delivery-service.js';
 import { WorktreeManager } from './git/worktree-manager.js';
 import { ExternalMcpRegistry } from './mcp/external-mcp-registry.js';
 import { ArenaService, WatchdogManager } from './orchestrator/arena-watchdog.js';
 import { Orchestrator } from './orchestrator/orchestrator.js';
+import { spawnSubSession } from './orchestrator/subsession-manager.js';
 import { WriteService } from './policy/write-service.js';
 import { createDefaultProviderRegistry } from './providers/index.js';
+import { ModelPoolRouter } from './providers/pool-router.js';
 import { ProviderResilienceManager } from './providers/resilience.js';
+import { createApprovalRoutes } from './routes/approvals.js';
+import { createAttachmentRoutes } from './routes/attachments.js';
 import { createAuthRoutes } from './routes/auth.js';
+import { createAutopilotRoutes } from './routes/autopilot.js';
+import { createCanaryRoutes } from './routes/canary.js';
 import { createControlPlaneRoutes } from './routes/control-plane.js';
+import { createEvalRoutes } from './routes/evals.js';
 import { createExternalMcpRoutes } from './routes/mcp-external.js';
 import { createMessageRoutes } from './routes/messages.js';
+import { createModelPoolRoutes } from './routes/model-pool.js';
+import { createOpenApiRoutes } from './routes/openapi.js';
 import { createOpsRoutes } from './routes/ops.js';
 import { createProviderRoutes } from './routes/providers.js';
 import { createScheduleRoutes } from './routes/schedules.js';
+import { createSecurityRoutes } from './routes/security.js';
 import { createSessionRoutes } from './routes/sessions.js';
+import { createSkillsWorkflowRoutes } from './routes/skills-workflows.js';
 import { createWriteRoutes } from './routes/writes.js';
 import { ActiveTurnRegistry } from './runners/process-runner.js';
 import { AuthService } from './security/auth.js';
@@ -30,6 +42,9 @@ import { resolveStaticAsset } from './security/path-guard.js';
 import { SseBroker } from './sse/broker.js';
 import { AgentBridgeStore } from './storage/db.js';
 import { migrateLegacyDataIfNeeded, type MigrationSummary } from './storage/migrate-legacy.js';
+import { recordSessionSpan } from './telemetry/otlp-exporter.js';
+import { renderPrometheusMetrics } from './telemetry/prometheus-metrics.js';
+import { WorkflowEngine } from './workflows/workflow-engine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -83,6 +98,7 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
   const reconciled = store.reconcileRuntimeState();
 
   const auth = new AuthService(dataDir, opts.authToken);
+  auth.setScopedKeyResolver((plain) => store.security.findActiveKeyByPlainToken(plain));
   const sse = new SseBroker();
   const activeTurns = new ActiveTurnRegistry();
   const externalMcp = new ExternalMcpRegistry(store, sse);
@@ -91,6 +107,7 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
     geminiEnabled: opts.geminiEnabled,
     geminiAutoStart: opts.geminiAutoStart,
     externalMcp,
+    security: store.security,
   });
 
   let actualPort = port;
@@ -100,10 +117,64 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
   const worktrees = new WorktreeManager(store, sse);
   const delivery = new DeliveryService(store, sse, worktrees);
   const resilience = new ProviderResilienceManager();
-  const orchestrator = new Orchestrator(store, providers, activeTurns, writes, sse, undefined, resilience);
+  const modelPool = new ModelPoolRouter(store, providers, resilience, externalMcp, writes, (sp) => {
+    recordSessionSpan(store, {
+      sessionId: sp.sessionId,
+      kind: 'builtin_tool',
+      name: `${sp.toolName} (${sp.providerId})`,
+      status: sp.ok ? 'ok' : 'error',
+      startMs: sp.startMs,
+      endMs: sp.endMs,
+      attributes: { providerId: sp.providerId, toolName: sp.toolName, ok: sp.ok },
+    });
+  });
+  const orchestrator = new Orchestrator(store, providers, activeTurns, writes, sse, undefined, resilience, modelPool);
   const arenas = new ArenaService(store, sse, worktrees);
   const controlPlane = new ControlPlaneTriggerEngine(store, sse, orchestrator, worktrees, getPublicBaseUrl);
   const scheduler = new SchedulerEngine(store, sse, orchestrator);
+  const workflows = new WorkflowEngine(store, providers, modelPool, sse, orchestrator, worktrees);
+  const evals = new EvalEngine(store, providers, modelPool, sse);
+  scheduler.registerExecutor('workflow.run', async (job) => {
+    const workflowId = String(job.payload.workflowId || '').trim();
+    const input = String(job.payload.input || job.name).trim();
+    if (!workflowId) {
+      return { ok: false, estimatedUsd: 0, summary: '缺少 payload.workflowId', error: 'Missing payload.workflowId' };
+    }
+    const detail = await workflows.startWorkflow({
+      workflowId,
+      input,
+      repoDir: job.repoDir || undefined,
+      isolateWorktree: Boolean(job.payload.isolateWorktree),
+      sync: true,
+    });
+    const ok = detail.run.status === 'completed' || detail.run.status === 'awaiting_gate';
+    return {
+      ok,
+      sessionId: detail.run.sessionId,
+      estimatedUsd: 0,
+      summary: `Workflow「${detail.run.workflowName}」状态: ${detail.run.status} (${detail.run.currentStageIndex}/${detail.run.totalStages})`,
+      error: ok ? null : detail.run.error || `Workflow ended with ${detail.run.status}`,
+      metrics: { runId: detail.run.id, status: detail.run.status },
+    };
+  });
+  scheduler.registerExecutor('eval.run', async (job) => {
+    const suiteId = String(job.payload.suiteId || '').trim();
+    if (!suiteId) {
+      return { ok: false, estimatedUsd: 0, summary: '缺少 payload.suiteId', error: 'Missing payload.suiteId' };
+    }
+    const minPassRate = Number(job.payload.minPassRate ?? 0);
+    const detail = await evals.runSuite(suiteId, { sync: true });
+    const passRate = detail.run.summary.overallPassRatePct;
+    const totalUsd = detail.run.summary.candidates.reduce((a, c) => a + c.totalEstimatedUsd, 0);
+    const ok = detail.run.status === 'completed' && passRate >= minPassRate;
+    return {
+      ok,
+      estimatedUsd: Number(totalUsd.toFixed(5)),
+      summary: `Eval「${detail.run.suiteName}」通过率 ${passRate}% (阈值 ${minPassRate}%)`,
+      error: ok ? null : `通过率 ${passRate}% 低于阈值 ${minPassRate}%`,
+      metrics: { runId: detail.run.id, passRate },
+    };
+  });
   const watchdogs = new WatchdogManager(store, sse, getPublicBaseUrl, controlPlane);
 
   if (opts.startWatchdogs !== false) {
@@ -120,6 +191,7 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
     auth,
     sse,
     providers,
+    modelPool,
     resilience,
     geminiWeb,
     activeTurns,
@@ -131,12 +203,19 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
     watchdogs,
     controlPlane,
     scheduler,
+    workflows,
+    evals,
     externalMcp,
     publicDir,
     host,
     port,
     getPublicBaseUrl,
   };
+
+  modelPool.setSubtaskSpawner(async (parentId, input) => {
+    const res = await spawnSubSession(ctx, parentId, { ...input, triggeredByTool: true, autoStart: false });
+    return { id: res.child.id, title: res.child.title, depth: res.depth, status: res.child.status };
+  });
 
   const app = new Hono();
 
@@ -146,26 +225,47 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
     return c.json({ error: err.message || 'Internal Server Error' }, status as 400 | 413 | 500);
   });
 
-  // Strict security headers, Origin/CORS check, and 4MB JSON body cap (destroys oversized stream immediately!)
+  // Strict security headers, Origin/CORS check, and 4MB JSON body cap (attachments endpoint enforces its own 8MB cap)
   app.use('*', auth.securityHeadersMiddleware());
-  app.use(
-    '/api/*',
-    bodyLimit({
-      maxSize: 4 * 1024 * 1024,
-      onError: (c) => c.json({ error: 'Payload too large (max 4MB)' }, 413),
-    })
-  );
+  const defaultBodyLimit = bodyLimit({
+    maxSize: 4 * 1024 * 1024,
+    onError: (c) => c.json({ error: 'Payload too large (max 4MB)' }, 413),
+  });
+  app.use('/api/*', async (c, next) => {
+    if (c.req.path === '/api/attachments') return next();
+    return defaultBodyLimit(c, next);
+  });
   app.use('/api/*', auth.apiAuthMiddleware());
+  app.use('/metrics', auth.apiAuthMiddleware());
+  app.get('/metrics', (_c) => {
+    const body = renderPrometheusMetrics({ store: ctx.store, activeTurns: ctx.activeTurns, worktrees: ctx.worktrees });
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/plain; version=0.0.4; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  });
 
   // Mount modular API routers
   app.route('/', createAuthRoutes(ctx));
+  app.route('/', createApprovalRoutes(ctx));
+  app.route('/', createAutopilotRoutes(ctx));
+  app.route('/', createSecurityRoutes(ctx));
+  app.route('/', createAttachmentRoutes(ctx));
   app.route('/', createSessionRoutes(ctx));
   app.route('/', createMessageRoutes(ctx));
   app.route('/', createWriteRoutes(ctx));
   app.route('/', createProviderRoutes(ctx));
+  app.route('/', createModelPoolRoutes(ctx));
   app.route('/', createOpsRoutes(ctx));
   app.route('/', createControlPlaneRoutes(ctx));
   app.route('/', createScheduleRoutes(ctx));
+  app.route('/', createSkillsWorkflowRoutes(ctx));
+  app.route('/', createEvalRoutes(ctx));
+  app.route('/', createCanaryRoutes(ctx));
+  app.route('/', createOpenApiRoutes());
   app.route('/', createExternalMcpRoutes(ctx));
 
   // Static SPA asset serving (dist/public) with strict path-boundary check

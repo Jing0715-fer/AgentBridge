@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +26,14 @@ const SUBCOMMANDS = new Set([
   'backup',
   'doctor',
   'cron',
+  'eval',
+  'init',
+  'bundle',
+  'approvals',
+  'autopilot',
+  'restore',
+  'openapi',
+  'audit',
   'help',
   '--help',
   '-h',
@@ -70,6 +79,17 @@ function parseArgs(argv) {
     limit: '',
     prompt: '',
     title: '',
+    minPassRate: '',
+    out: '',
+    force: false,
+    dryRun: false,
+    overwrite: false,
+    issue: '',
+    body: '',
+    skipPlanGate: false,
+    noStart: false,
+    confirm: false,
+    dataDir: '',
   };
 
   for (let i = startIdx; i < argv.length; i += 1) {
@@ -91,6 +111,17 @@ function parseArgs(argv) {
     else if (k === '--limit' && next) { args.limit = next; i += 1; }
     else if (k === '--prompt' && next) { args.prompt = next; i += 1; }
     else if (k === '--title' && next) { args.title = next; i += 1; }
+    else if (k === '--min-pass-rate' && next) { args.minPassRate = next; i += 1; }
+    else if (k === '--out' && next) { args.out = next; i += 1; }
+    else if (k === '--issue' && next) { args.issue = next; i += 1; }
+    else if (k === '--body' && next) { args.body = next; i += 1; }
+    else if (k === '--data-dir' && next) { args.dataDir = next; i += 1; }
+    else if (k === '--skip-plan-gate') { args.skipPlanGate = true; }
+    else if (k === '--no-start') { args.noStart = true; }
+    else if (k === '--confirm') { args.confirm = true; }
+    else if (k === '--force') { args.force = true; }
+    else if (k === '--dry-run') { args.dryRun = true; }
+    else if (k === '--overwrite') { args.overwrite = true; }
     else if (k === '--only-changed') { args.onlyChanged = true; }
     else if (k === '--csv') { args.csv = true; }
     else if (k === '--verify') { args.verify = true; }
@@ -115,7 +146,7 @@ function authHeaders(extra = {}) {
 }
 
 function printHelp() {
-  console.log(`AgentBridge v4.1 CLI
+  console.log(`AgentBridge v4.6 CLI
 
 Bridge Mode:
   node bridge-cli.mjs --agent <handle> [--cmd "<bin> [args]"] [--host 127.0.0.1] [--port 3880]
@@ -126,12 +157,24 @@ DevOps Subcommands:
   node bridge-cli.mjs checkpoint <sessionId> [--label "..."]  Save a deterministic session checkpoint
   node bridge-cli.mjs attest <sessionId> [--verify] [--md]    Fetch/verify SHA-256 Delivery Attestation
   node bridge-cli.mjs backup [--label "..."] [--vacuum]       Run WAL checkpoint + hot SQLite backup
-  node bridge-cli.mjs doctor [--repo <path>]                  Run Policy-as-Code, SQLite, Webhook & Scheduler doctor
+  node bridge-cli.mjs restore <file> [--data-dir <d>] --confirm  Verify SHA-256 + integrity & restore SQLite backup
+  node bridge-cli.mjs doctor [--repo <path>] [--fix] [--dry-run]  Run 9-point Governance Doctor (or safe self-heal)
+  node bridge-cli.mjs openapi [--out <file>]                  Export OpenAPI 3.1 contract JSON
+  node bridge-cli.mjs audit verify-chain                      Verify SHA-256 hash-chained security audit ledger
+  node bridge-cli.mjs approvals                               List pending Writes, Plan Gates, Workflow Gates & Deliveries
+  node bridge-cli.mjs autopilot list                          List Issue-to-PR Autopilot runs
+  node bridge-cli.mjs autopilot --title "..." [--issue <ref>] [--repo <p>] [--skip-plan-gate]
+  node bridge-cli.mjs init [--repo <path>] [--force]          Scaffold .agentbridge.json, starter Skill & Smoke Eval locally
+  node bridge-cli.mjs bundle export [--repo <p>] [--out <f>]  Export sanitized project bundle (no secrets)
+  node bridge-cli.mjs bundle import <file> [--repo <p>] [--dry-run] [--overwrite]
   node bridge-cli.mjs cron list                               List all scheduled autonomous jobs
   node bridge-cli.mjs cron add --name <n> --type <t> [--cron "<expr>" | --every <ms>] [--repo <p>] [--max-usd <n>] [--only-changed]
   node bridge-cli.mjs cron run <jobId>                        Trigger a scheduled job immediately
   node bridge-cli.mjs cron pause|resume <jobId>               Pause or resume a scheduled job
-  node bridge-cli.mjs cron history <jobId> [--limit 20]       Inspect execution ledger for a scheduled job`);
+  node bridge-cli.mjs cron history <jobId> [--limit 20]       Inspect execution ledger for a scheduled job
+  node bridge-cli.mjs eval list                               List all Eval suites & recent runs
+  node bridge-cli.mjs eval run <suiteId> [--min-pass-rate N]  Run Eval suite synchronously with CI pass-rate gate
+  node bridge-cli.mjs eval report <runId>                     Inspect detailed JSON report of an Eval run`);
 }
 
 function verifyAttestationDigest(manifest) {
@@ -231,11 +274,134 @@ async function runSubcommand() {
     return;
   }
 
+  if (subcommand === 'restore') {
+    const backupArg = positional[0];
+    if (!backupArg) throw new Error('Usage: node bridge-cli.mjs restore <backupFile> [--data-dir <dir>] --confirm');
+    if (!parsed.confirm) {
+      throw new Error('Refused: disaster-recovery restore requires explicit --confirm flag');
+    }
+    const dataDir = path.resolve(parsed.dataDir || process.env.AGENT_BRIDGE_DATA_DIR || path.join(__dirname, 'data'));
+    const backupsDir = path.join(dataDir, 'backups');
+    const candidate =
+      path.isAbsolute(backupArg) || backupArg.includes(path.sep) || backupArg.includes('/')
+        ? path.resolve(backupArg)
+        : path.join(backupsDir, backupArg);
+    if (!candidate.endsWith('.db') || !fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+      throw new Error(`Backup file not found or invalid (.db required): ${candidate}`);
+    }
+    const shaOf = (fp) => crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex');
+    const actualSha = shaOf(candidate);
+    const shaFile = `${candidate}.sha256`;
+    let expectedSha = null;
+    if (fs.existsSync(shaFile)) {
+      expectedSha = fs.readFileSync(shaFile, 'utf8').trim().split(/\s+/)[0] || null;
+      if (expectedSha) {
+        const a = Buffer.from(actualSha, 'utf8');
+        const b = Buffer.from(expectedSha, 'utf8');
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+          throw new Error(`SHA-256 mismatch for ${candidate} (expected ${expectedSha}, got ${actualSha})`);
+        }
+      }
+    }
+    const checkSqlite = (fp) => {
+      const db = new DatabaseSync(fp, { readOnly: true });
+      try {
+        const row = db.prepare('PRAGMA integrity_check').get();
+        const msg = String(row?.integrity_check || 'unknown');
+        const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => String(r.name || ''));
+        const missing = ['sessions', 'messages', 'config_kv'].filter((t) => !tables.includes(t));
+        if (msg.toLowerCase() !== 'ok' || missing.length > 0) {
+          throw new Error(`SQLite integrity failed (${msg}${missing.length ? `, missing: ${missing.join(',')}` : ''})`);
+        }
+        return { integrity: msg, tableCount: tables.length };
+      } finally {
+        try { db.close(); } catch {}
+      }
+    };
+    const verified = checkSqlite(candidate);
+    fs.mkdirSync(backupsDir, { recursive: true });
+    const targetDb = path.join(dataDir, 'agentbridge.db');
+    let preRestore = null;
+    if (fs.existsSync(targetDb)) {
+      try {
+        const cur = new DatabaseSync(targetDb);
+        try { cur.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get(); } finally { cur.close(); }
+      } catch {}
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      const preName = `pre-restore-${ts}.db`;
+      const prePath = path.join(backupsDir, preName);
+      fs.copyFileSync(targetDb, prePath);
+      const preSha = shaOf(prePath);
+      fs.writeFileSync(`${prePath}.sha256`, `${preSha}  ${preName}\n`, 'utf8');
+      preRestore = { filename: preName, sha256: preSha, path: prePath };
+    }
+    for (const suf of ['-wal', '-shm']) {
+      if (fs.existsSync(`${targetDb}${suf}`)) fs.unlinkSync(`${targetDb}${suf}`);
+    }
+    const tmpDest = `${targetDb}.restoring-${Date.now()}`;
+    fs.copyFileSync(candidate, tmpDest);
+    fs.renameSync(tmpDest, targetDb);
+    const postVerified = checkSqlite(targetDb);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          restoredFrom: candidate,
+          targetDbPath: targetDb,
+          sha256: actualSha,
+          sha256Verified: Boolean(expectedSha),
+          preRestoreBackup: preRestore,
+          tableCount: postVerified.tableCount,
+          integrity: verified.integrity,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
   if (subcommand === 'doctor') {
+    if (process.argv.includes('--fix')) {
+      const resp = await fetch(`${hubBase}/api/ops/doctor/fix`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ repoDir: parsed.repo || undefined, dryRun: process.argv.includes('--dry-run') }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!data) throw new Error(`Doctor fix HTTP ${resp.status}`);
+      console.log(JSON.stringify(data, null, 2));
+      if (!data.ok) process.exit(1);
+      return;
+    }
     const qs = parsed.repo ? `?repoDir=${encodeURIComponent(parsed.repo)}` : '';
     const resp = await fetch(`${hubBase}/api/ops/doctor${qs}`, { headers: authHeaders() });
     const data = await resp.json().catch(() => null);
     if (!data) throw new Error(`Doctor HTTP ${resp.status}`);
+    console.log(JSON.stringify(data, null, 2));
+    if (!data.ok) process.exit(1);
+    return;
+  }
+
+  if (subcommand === 'openapi') {
+    const resp = await fetch(`${hubBase}/api/openapi.json`, { headers: authHeaders() });
+    if (!resp.ok) throw new Error(`OpenAPI HTTP ${resp.status}`);
+    const text = JSON.stringify(await resp.json(), null, 2);
+    if (parsed.out) {
+      fs.writeFileSync(path.resolve(parsed.out), text + '\n', 'utf8');
+      console.log(JSON.stringify({ ok: true, out: path.resolve(parsed.out) }));
+    } else {
+      console.log(text);
+    }
+    return;
+  }
+
+  if (subcommand === 'audit') {
+    const action = positional[0] || 'verify-chain';
+    if (action !== 'verify-chain') throw new Error('Usage: node bridge-cli.mjs audit verify-chain');
+    const resp = await fetch(`${hubBase}/api/security/audit/verify-chain`, { headers: authHeaders() });
+    const data = await resp.json().catch(() => null);
+    if (!data) throw new Error(`Audit verify-chain HTTP ${resp.status}`);
     console.log(JSON.stringify(data, null, 2));
     if (!data.ok) process.exit(1);
     return;
@@ -313,6 +479,171 @@ async function runSubcommand() {
       return;
     }
     throw new Error(`Unknown cron action "${action}". Expected: list | add | run | pause | resume | history`);
+  }
+
+  if (subcommand === 'eval') {
+    const action = positional[0] || 'list';
+    if (action === 'list') {
+      const resp = await fetch(`${hubBase}/api/evals/suites`, { headers: authHeaders() });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      console.log(JSON.stringify(await resp.json(), null, 2));
+      return;
+    }
+    if (action === 'run') {
+      const suiteId = positional[1];
+      if (!suiteId) throw new Error('Usage: node bridge-cli.mjs eval run <suiteId> [--min-pass-rate <0-100>]');
+      const resp = await fetch(`${hubBase}/api/evals/suites/${encodeURIComponent(suiteId)}/run?sync=true`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ sync: true }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      const data = await resp.json();
+      console.log(JSON.stringify(data, null, 2));
+      const minRate = parsed.minPassRate !== '' ? Number(parsed.minPassRate) : null;
+      const actualRate = Number(data?.run?.summary?.overallPassRatePct ?? 0);
+      if (minRate !== null && Number.isFinite(minRate) && actualRate < minRate) {
+        process.exit(1);
+      }
+      return;
+    }
+    if (action === 'report') {
+      const runId = positional[1];
+      if (!runId) throw new Error('Usage: node bridge-cli.mjs eval report <runId>');
+      const resp = await fetch(`${hubBase}/api/evals/runs/${encodeURIComponent(runId)}`, { headers: authHeaders() });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      console.log(JSON.stringify(await resp.json(), null, 2));
+      return;
+    }
+    throw new Error(`Unknown eval action "${action}". Expected: list | run | report`);
+  }
+
+  if (subcommand === 'approvals') {
+    const resp = await fetch(`${hubBase}/api/approvals/pending`, { headers: authHeaders() });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+    console.log(JSON.stringify(await resp.json(), null, 2));
+    return;
+  }
+
+  if (subcommand === 'autopilot') {
+    const action = positional[0] || (parsed.title || parsed.issue ? 'launch' : 'list');
+    if (action === 'list') {
+      const resp = await fetch(`${hubBase}/api/autopilot/runs`, { headers: authHeaders() });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      console.log(JSON.stringify(await resp.json(), null, 2));
+      return;
+    }
+    const resp = await fetch(`${hubBase}/api/autopilot/issue`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        ...(parsed.issue ? { issueRef: parsed.issue } : {}),
+        ...(parsed.title ? { title: parsed.title } : {}),
+        ...(parsed.body ? { body: parsed.body } : {}),
+        ...(parsed.repo ? { repoDir: parsed.repo } : {}),
+        skipPlanGate: parsed.skipPlanGate,
+        autoStart: !parsed.noStart,
+      }),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+    console.log(JSON.stringify(await resp.json(), null, 2));
+    return;
+  }
+
+  if (subcommand === 'init') {
+    const targetRepo = path.resolve(parsed.repo || process.cwd());
+    fs.mkdirSync(targetRepo, { recursive: true });
+    let stack = 'generic';
+    let verifyCmd = 'git status --short';
+    let repoName = path.basename(targetRepo) || 'workspace';
+    const pkgPath = path.join(targetRepo, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      stack = 'node-typescript';
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        if (pkg.name) repoName = pkg.name;
+        const sc = pkg.scripts || {};
+        const cmds = [];
+        if (sc.typecheck) cmds.push('npm run typecheck');
+        if (sc.test) cmds.push('npm test');
+        verifyCmd = cmds.length ? cmds.join(' && ') : 'npm test';
+      } catch {
+        verifyCmd = 'npm test';
+      }
+    } else if (fs.existsSync(path.join(targetRepo, 'pyproject.toml')) || fs.existsSync(path.join(targetRepo, 'requirements.txt'))) {
+      stack = 'python';
+      verifyCmd = 'pytest';
+    } else if (fs.existsSync(path.join(targetRepo, 'go.mod'))) {
+      stack = 'go';
+      verifyCmd = 'go test ./...';
+    } else if (fs.existsSync(path.join(targetRepo, 'Cargo.toml'))) {
+      stack = 'rust';
+      verifyCmd = 'cargo test';
+    }
+    const created = [];
+    const skipped = [];
+    const writeFile = (rel, text) => {
+      const full = path.join(targetRepo, rel);
+      if (fs.existsSync(full) && !parsed.force) { skipped.push(rel); return; }
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, text, 'utf8');
+      created.push(rel);
+    };
+    writeFile(
+      '.agentbridge.json',
+      `${JSON.stringify({ name: repoName, defaultVerifyCmd: verifyCmd, budgetPolicy: { maxDurationSec: 900, maxEstimatedTokens: 250000, maxEstimatedUsd: 2.5, maxConsecutiveFailures: 3 }, blastRadius: { maxFiles: 15, maxDiffLines: 1200, blockTestTampering: true } }, null, 2)}\n`
+    );
+    writeFile(
+      '.agentbridge/skills/repo-conventions/SKILL.md',
+      `---\nname: ${repoName} 工程规范\ndescription: ${stack} 仓库最小改动与验证门禁规范\ntriggers: [fix, refactor, test, ${stack}]\ncapabilityTag: coding\n---\n\n## 核心原则\n1. 先读取关联契约与测试，坚持最小改动。\n2. 严禁硬编码密钥或绕过安全校验。\n\n## 验证命令\n- \`${verifyCmd}\`\n`
+    );
+    writeFile(
+      '.agentbridge/evals/smoke-eval.json',
+      `${JSON.stringify({ id: 'repo-smoke-eval', name: `${repoName} Smoke Eval`, description: '基础工程规范回归套件', cases: [{ id: 'c1', title: '核心验证命令', prompt: `简述 ${repoName} 仓库改动后的必跑验证命令`, expectedContains: [verifyCmd.split(' ')[0] || 'test'] }] }, null, 2)}\n`
+    );
+    console.log(JSON.stringify({ ok: true, repoDir: targetRepo, detectedStack: stack, verifyCmd, created, skipped }, null, 2));
+    return;
+  }
+
+  if (subcommand === 'bundle') {
+    const action = positional[0] || 'export';
+    if (action === 'export') {
+      const resp = await fetch(`${hubBase}/api/ops/bundle/export`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ repoDir: parsed.repo || undefined }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      const data = await resp.json();
+      const text = `${JSON.stringify(data, null, 2)}\n`;
+      if (parsed.out) {
+        fs.mkdirSync(path.dirname(path.resolve(parsed.out)), { recursive: true });
+        fs.writeFileSync(path.resolve(parsed.out), text, 'utf8');
+        console.log(JSON.stringify({ ok: true, writtenTo: path.resolve(parsed.out), skills: data.skills?.length || 0, evals: data.evals?.length || 0 }, null, 2));
+      } else {
+        process.stdout.write(text);
+      }
+      return;
+    }
+    if (action === 'import') {
+      const file = positional[1];
+      if (!file) throw new Error('Usage: node bridge-cli.mjs bundle import <file> [--repo <path>] [--dry-run] [--overwrite]');
+      const bundle = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
+      const resp = await fetch(`${hubBase}/api/ops/bundle/import`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          repoDir: parsed.repo || undefined,
+          bundle,
+          dryRun: parsed.dryRun,
+          overwrite: parsed.overwrite,
+        }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+      console.log(JSON.stringify(await resp.json(), null, 2));
+      return;
+    }
+    throw new Error(`Unknown bundle action "${action}". Expected: export | import`);
   }
 }
 

@@ -65,6 +65,11 @@ export function isProviderEnabledInConfig(providerId: string, config: HubConfig)
  */
 export class ProviderResilienceManager {
   private readonly circuits = new Map<string, InternalCircuit>();
+  private poolFallbackResolver: ((primaryProviderId: string, nowMs: number) => string | null) | null = null;
+
+  setPoolFallbackResolver(fn: (primaryProviderId: string, nowMs: number) => string | null): void {
+    this.poolFallbackResolver = fn;
+  }
 
   private getOrCreate(providerId: string): InternalCircuit {
     let c = this.circuits.get(providerId);
@@ -184,6 +189,12 @@ export class ProviderResilienceManager {
       if (!isProviderEnabledInConfig(candidateId, config)) continue;
       if (this.isCircuitOpen(candidateId, nowMs)) continue;
       return candidateId;
+    }
+    if (this.poolFallbackResolver) {
+      const poolNext = this.poolFallbackResolver(primaryProviderId, nowMs);
+      if (poolNext && poolNext !== primaryProviderId && registry.get(poolNext) && !this.isCircuitOpen(poolNext, nowMs)) {
+        return poolNext;
+      }
     }
     return null;
   }

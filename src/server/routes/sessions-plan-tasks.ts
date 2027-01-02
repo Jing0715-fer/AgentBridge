@@ -1,6 +1,8 @@
 import type { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  BudgetPolicySchema,
+  DebatePresetIdSchema,
   LedgerCategorySchema,
   PendingPlanTaskSchema,
   SessionTaskStatusSchema,
@@ -10,6 +12,13 @@ import {
 import type { AppContext } from '../app-context.js';
 import { buildSessionDigest } from '../orchestrator/digest-adr.js';
 import { sanitizeTaskDag } from '../orchestrator/directive-parser.js';
+import {
+  fanOutSubSessions,
+  harvestSubSessionToParent,
+  MAX_CHILDREN_PER_SESSION,
+  MAX_SUBSESSION_DEPTH,
+  spawnSubSession,
+} from '../orchestrator/subsession-manager.js';
 import { normalizeWorkspaceKey, nowIso, uid } from '../utils/ids.js';
 
 const ApprovePlanSchema = z.object({
@@ -46,6 +55,23 @@ const DistillLedgerSchema = z.object({
   category: LedgerCategorySchema.optional(),
   tags: z.array(z.string().max(32)).max(8).optional(),
   maxEntries: z.number().int().min(1).max(6).optional(),
+});
+
+const SpawnSubSessionSchema = z.object({
+  title: z.string().min(1, '子会话标题不能为空').max(120),
+  goal: z.string().max(4000).optional(),
+  participants: z.array(z.string().max(40)).max(8).optional(),
+  debatePreset: DebatePresetIdSchema.optional(),
+  maxRounds: z.number().int().min(1).max(10).optional(),
+  isolateWorktree: z.boolean().optional(),
+  autoStart: z.boolean().optional(),
+  budgetPolicy: BudgetPolicySchema.partial().optional(),
+  triggeredByTool: z.boolean().optional(),
+});
+
+const FanOutSchema = z.object({
+  specs: z.array(SpawnSubSessionSchema).min(1, '请至少提供 1 条子任务').max(MAX_CHILDREN_PER_SESSION),
+  triggeredByTool: z.boolean().optional(),
 });
 
 /**
@@ -286,5 +312,61 @@ export function registerSessionPlanTaskRoutes(app: Hono, ctx: AppContext): void 
     ctx.sse.broadcast('trace', tr);
 
     return c.json({ ok: true, created, skippedDuplicates: candidates.length - created.length }, created.length > 0 ? 201 : 200);
+  });
+
+  // ==================== M29: CONTROLLED PARENT-CHILD SUB-SESSIONS & FAN-OUT ====================
+
+  app.get('/api/sessions/:id/children', (c) => {
+    const id = c.req.param('id');
+    const sess = ctx.store.getSession(id);
+    if (!sess) return c.json({ error: 'Session not found' }, 404);
+    const children = ctx.store.listChildSessions(id);
+    return c.json({
+      parentId: id,
+      depth: sess.depth ?? 0,
+      maxDepth: MAX_SUBSESSION_DEPTH,
+      maxChildren: MAX_CHILDREN_PER_SESSION,
+      allowAutoSpawnSubsessions: sess.allowAutoSpawnSubsessions !== false,
+      count: children.length,
+      children,
+    });
+  });
+
+  app.post('/api/sessions/:id/spawn-subsession', async (c) => {
+    const raw = await c.req.json().catch(() => null);
+    const parsed = SpawnSubSessionSchema.safeParse(raw);
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message || '参数无效' }, 400);
+    try {
+      const res = await spawnSubSession(ctx, c.req.param('id'), parsed.data);
+      return c.json({ ok: true, ...res }, 201);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '派生子会话失败';
+      return c.json({ error: msg }, msg.includes('不存在') ? 404 : 400);
+    }
+  });
+
+  app.post('/api/sessions/:id/fan-out', async (c) => {
+    const raw = await c.req.json().catch(() => null);
+    const parsed = FanOutSchema.safeParse(raw);
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message || '扇出参数无效' }, 400);
+    try {
+      const res = await fanOutSubSessions(ctx, c.req.param('id'), parsed.data.specs, {
+        triggeredByTool: parsed.data.triggeredByTool,
+      });
+      return c.json({ ok: true, ...res }, 201);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '并发扇出子会话失败';
+      return c.json({ error: msg }, msg.includes('不存在') ? 404 : 400);
+    }
+  });
+
+  app.post('/api/sessions/:id/harvest', async (c) => {
+    const child = ctx.store.getSession(c.req.param('id'));
+    if (!child) return c.json({ error: 'Session not found' }, 404);
+    if (!child.parentSessionId) return c.json({ error: '该会话不是子会话，无法向父会话回收摘要' }, 400);
+    const raw = (await c.req.json().catch(() => ({}))) as { force?: boolean };
+    const harvested = harvestSubSessionToParent(ctx.store, ctx.sse, child, { force: Boolean(raw.force) });
+    if (!harvested) return c.json({ ok: true, alreadyHarvested: true });
+    return c.json({ ok: true, alreadyHarvested: false, harvested });
   });
 }

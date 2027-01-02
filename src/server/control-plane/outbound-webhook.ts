@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentBridgeStore } from '../storage/db.js';
+import { redactObjectDeep } from '../security/dlp-redactor.js';
 import { nowIso, uid } from '../utils/ids.js';
 
 export type OutboundEventType =
@@ -11,7 +12,11 @@ export type OutboundEventType =
   | 'session.completed'
   | 'schedule.completed'
   | 'schedule.failed'
-  | 'schedule.paused';
+  | 'schedule.paused'
+  | 'approval.required'
+  | 'chatops.executed'
+  | 'canary.rolled_back'
+  | 'canary.promotion_ready';
 
 export interface OutboundWebhookSubscription {
   id: string;
@@ -49,6 +54,10 @@ const VALID_EVENTS: OutboundEventType[] = [
   'schedule.completed',
   'schedule.failed',
   'schedule.paused',
+  'approval.required',
+  'chatops.executed',
+  'canary.rolled_back',
+  'canary.promotion_ready',
 ];
 
 const MAX_STORED_DELIVERIES = 200;
@@ -244,9 +253,22 @@ export async function dispatchOutboundEvent(
   const subs = listOutboundWebhooks(store).filter((s) => s.enabled && s.events.includes(event));
   if (subs.length === 0) return [];
 
+  const dlpPolicy = store.security.getDlpPolicy();
+  const scrubbed = redactObjectDeep(payload, dlpPolicy);
+  if (scrubbed.totalMatches > 0) {
+    store.security.recordDlpEvent({
+      source: 'outbound_webhook',
+      action: dlpPolicy.mode === 'audit_only' ? 'audited' : 'redacted',
+      target: event,
+      categories: scrubbed.hits.map((h) => h.category),
+      matchCount: scrubbed.totalMatches,
+    });
+  }
+  const safePayload = scrubbed.value;
+
   const records: OutboundDeliveryRecord[] = [];
   for (const sub of subs) {
-    records.push(await deliverToSubscription(sub, event, payload, opts));
+    records.push(await deliverToSubscription(sub, event, safePayload, opts));
   }
 
   appendOutboundDeliveries(store, records);

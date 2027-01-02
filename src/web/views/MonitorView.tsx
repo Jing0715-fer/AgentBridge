@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Activity, RefreshCw } from 'lucide-react';
 import { DEBATE_PRESETS } from '@shared/constants';
 import { apiFetch } from '@web/api/client';
@@ -11,6 +11,10 @@ import {
 } from '@web/components/OpsGovernancePanel';
 import { SchedulesPanel } from '@web/components/SchedulesPanel';
 import { formatBytes, formatTimeShort } from '@web/utils/markdown';
+
+const ObservabilityWaterfallPanel = lazy(() =>
+  import('@web/components/ObservabilityWaterfallPanel').then((m) => ({ default: m.ObservabilityWaterfallPanel }))
+);
 
 export function MonitorView() {
   const [summary, setSummary] = useState<any>(null);
@@ -407,6 +411,9 @@ export function MonitorView() {
 
             {/* v4.0–v4.1 Modularized FinOps, Ops Governance & Autonomous Scheduler Panels */}
             <FinOpsPanel costAttr={costAttr} costTrends={costTrends} />
+            <Suspense fallback={null}>
+              <ObservabilityWaterfallPanel />
+            </Suspense>
             <SchedulesPanel />
             <OpsGovernancePanel
               dbHealth={dbHealth}

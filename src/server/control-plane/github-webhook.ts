@@ -16,7 +16,7 @@ export function verifyGitHubWebhookSignature(
 }
 
 export interface ParsedGitHubWebhook {
-  kind: 'review_comment' | 'ci_failure' | 'ignored';
+  kind: 'review_comment' | 'ci_failure' | 'issue_labeled' | 'ignored';
   deliveryId: string;
   branchName?: string;
   commitHash?: string;
@@ -24,6 +24,14 @@ export interface ParsedGitHubWebhook {
   prNumber?: number;
   feedbackPrompt?: string;
   controlPlaneEvent?: InboundControlPlaneEvent;
+  issue?: {
+    number: number;
+    title: string;
+    body: string;
+    url: string;
+    labels: string[];
+    matchedLabel: string;
+  };
   reason?: string;
 }
 
@@ -121,6 +129,36 @@ export function parseGitHubWebhookPayload(
         errorOutput: htmlUrl ? `Workflow run failed: ${htmlUrl}` : `Workflow ${wfName} failed`,
         dedupeKey: `gh_wf_${deliveryId || `${commitHash}_${wfName}`}`,
         payload: { repoFullName, wfName, conclusion, htmlUrl },
+      },
+    };
+  }
+
+  if (eventType === 'issues' && payload?.action === 'labeled') {
+    const targetLabel = (process.env.AGENT_BRIDGE_AUTOPILOT_LABEL || 'agentbridge').trim().toLowerCase();
+    const addedLabel = String(payload?.label?.name || '').trim();
+    const allLabels: string[] = Array.isArray(payload?.issue?.labels)
+      ? payload.issue.labels.map((l: any) => String(l?.name || '').trim()).filter(Boolean)
+      : [];
+    const matched = addedLabel.toLowerCase() === targetLabel || allLabels.some((l) => l.toLowerCase() === targetLabel);
+    if (!matched) {
+      return { kind: 'ignored', deliveryId, repoFullName, reason: `Issue label "${addedLabel}" did not match "${targetLabel}"` };
+    }
+    const num = Number(payload?.issue?.number || 0);
+    const title = String(payload?.issue?.title || '').trim();
+    if (!num || !title) {
+      return { kind: 'ignored', deliveryId, repoFullName, reason: 'Issue payload missing number or title' };
+    }
+    return {
+      kind: 'issue_labeled',
+      deliveryId,
+      repoFullName,
+      issue: {
+        number: num,
+        title,
+        body: String(payload?.issue?.body || '').trim().slice(0, 6000),
+        url: String(payload?.issue?.html_url || ''),
+        labels: allLabels,
+        matchedLabel: addedLabel || targetLabel,
       },
     };
   }

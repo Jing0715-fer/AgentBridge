@@ -482,6 +482,9 @@ export const SessionSchema = z.object({
   visualVerify: VisualVerifyConfigSchema.nullable().optional(),
   requirePlanApproval: z.boolean().optional(),
   pendingPlan: PendingPlanSchema.nullable().optional(),
+  parentSessionId: z.string().nullable().optional(),
+  depth: z.number().int().min(0).max(1).optional(),
+  allowAutoSpawnSubsessions: z.boolean().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

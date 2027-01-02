@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ChevronDown,
+  ChevronRight,
   FileDiff,
   FolderGit2,
+  GitBranchPlus,
   GitFork,
   History,
   MessageSquare,
@@ -38,10 +41,14 @@ export function Sidebar() {
   const openSessionModal = useAppStore((s) => s.openSessionModal);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const writes = useAppStore((s) => s.writes);
+  const pendingApprovalsCount = useAppStore((s) => s.pendingApprovalsCount);
   const askConfirm = useAppStore((s) => s.askConfirm);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [search, setSearch] = useState('');
+  const [collapsedParents, setCollapsedParents] = useState<Record<string, boolean>>({});
+  const [spawningParentId, setSpawningParentId] = useState<string | null>(null);
+  const [spawnTitle, setSpawnTitle] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Quick `/` shortcut to focus session search when not typing in an input
@@ -60,7 +67,12 @@ export function Sidebar() {
     return () => window.removeEventListener('keydown', onKey);
   }, [sidebarOpen]);
 
-  const pendingWriteCount = useMemo(() => writes.filter((w) => w.status === 'pending').length, [writes]);
+  const pendingApprovalsBadge = useMemo(() => {
+    const localPending =
+      writes.filter((w) => w.status === 'pending' || w.status === 'failed').length +
+      sessions.filter((s) => s.status === 'awaiting_approval' && s.pendingPlan).length;
+    return Math.max(pendingApprovalsCount, localPending);
+  }, [writes, sessions, pendingApprovalsCount]);
 
   const workspaces = useMemo(() => {
     const map = new Map<string, number>();
@@ -83,9 +95,43 @@ export function Sidebar() {
     });
   }, [sessions, workspaceFilter, search]);
 
+  const { rootSessions, childrenByParent } = useMemo(() => {
+    const byParent = new Map<string, typeof filteredSessions>();
+    const visibleIds = new Set(filteredSessions.map((s) => s.id));
+    const roots: typeof filteredSessions = [];
+    for (const s of filteredSessions) {
+      if (s.parentSessionId && visibleIds.has(s.parentSessionId)) {
+        const list = byParent.get(s.parentSessionId) || [];
+        list.push(s);
+        byParent.set(s.parentSessionId, list);
+      } else {
+        roots.push(s);
+      }
+    }
+    return { rootSessions: roots, childrenByParent: byParent };
+  }, [filteredSessions]);
+
+  const handleSpawnSubSession = async (parentId: string) => {
+    const title = spawnTitle.trim();
+    if (!title) return;
+    try {
+      const res = await apiFetch<{ child: { id: string; title: string } }>(`/api/sessions/${parentId}/spawn-subsession`, {
+        method: 'POST',
+        body: JSON.stringify({ title, goal: title, autoStart: false }),
+      });
+      setSpawnTitle('');
+      setSpawningParentId(null);
+      setCollapsedParents((p) => ({ ...p, [parentId]: false }));
+      setActiveSessionId(res.child.id);
+      pushToast({ level: 'success', message: `已派生子会话「${res.child.title}」` });
+    } catch (err) {
+      pushToast({ level: 'error', message: err instanceof Error ? err.message : '派生子会话失败' });
+    }
+  };
+
   const navItems: Array<{ id: AppView; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'chat', label: '协作工作台', icon: <MessageSquare className="w-4 h-4" /> },
-    { id: 'writes', label: '写入审批', icon: <FileDiff className="w-4 h-4" />, badge: pendingWriteCount },
+    { id: 'writes', label: '审批中心', icon: <FileDiff className="w-4 h-4" />, badge: pendingApprovalsBadge },
     { id: 'arena', label: 'A/B 竞技场', icon: <Swords className="w-4 h-4" /> },
     { id: 'watchdogs', label: '定时巡检', icon: <Shield className="w-4 h-4" /> },
     { id: 'monitor', label: '监控遥测', icon: <Activity className="w-4 h-4" /> },
@@ -202,83 +248,150 @@ export function Sidebar() {
               {sessions.length === 0 ? '暂无会话，点击上方按钮新建协作会话' : '当前筛选无匹配会话'}
             </div>
           ) : (
-            filteredSessions.map((s) => {
-              const active = view === 'chat' && activeSessionId === s.id;
-              const statusDot =
-                s.status === 'running' || s.status === 'waiting_agent' || s.status === 'verifying'
-                  ? 'bg-success shadow-[0_0_0_3px_color-mix(in_oklab,var(--success)_22%,transparent)] animate-pulse'
-                  : s.status === 'completed'
-                    ? 'bg-accent'
-                    : s.status === 'paused'
-                      ? 'bg-warning'
-                      : 'bg-fg-faint/60';
-              return (
-                <div
-                  key={s.id}
-                  data-session-id={s.id}
-                  className={`group relative rounded-lg px-2.5 py-2 transition-colors cursor-pointer ${
-                    active ? 'bg-hover text-fg' : 'hover:bg-hover/55'
-                  }`}
-                  onClick={() => {
-                    setActiveSessionId(s.id);
-                    if (window.innerWidth < 1024) setSidebarOpen(false);
-                  }}
-                >
-                  {active && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-accent"
-                    />
-                  )}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDot}`} />
-                      <span className={`truncate text-ui font-medium ${active ? 'text-fg' : 'text-fg-2 group-hover:text-fg'}`}>
-                        {s.title}
+            rootSessions.map((s) => {
+              const children = childrenByParent.get(s.id) || [];
+              const collapsed = Boolean(collapsedParents[s.id]);
+              const renderSessionRow = (item: typeof s, isChild: boolean) => {
+                const active = view === 'chat' && activeSessionId === item.id;
+                const statusDot =
+                  item.status === 'running' || item.status === 'waiting_agent' || item.status === 'verifying'
+                    ? 'bg-success shadow-[0_0_0_3px_color-mix(in_oklab,var(--success)_22%,transparent)] animate-pulse'
+                    : item.status === 'completed'
+                      ? 'bg-accent'
+                      : item.status === 'paused'
+                        ? 'bg-warning'
+                        : 'bg-fg-faint/60';
+                return (
+                  <div
+                    key={item.id}
+                    data-session-id={item.id}
+                    data-parent-session-id={item.parentSessionId || undefined}
+                    className={`group relative rounded-lg px-2.5 py-2 transition-colors cursor-pointer ${
+                      active ? 'bg-hover text-fg' : 'hover:bg-hover/55'
+                    }`}
+                    onClick={() => {
+                      setActiveSessionId(item.id);
+                      if (window.innerWidth < 1024) setSidebarOpen(false);
+                    }}
+                  >
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-accent"
+                      />
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {!isChild && children.length > 0 && (
+                          <button
+                            type="button"
+                            aria-label={collapsed ? '展开子会话' : '折叠子会话'}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCollapsedParents((p) => ({ ...p, [item.id]: !collapsed }));
+                            }}
+                            className="p-0.5 rounded hover:bg-elevated text-fg-faint hover:text-fg shrink-0"
+                          >
+                            {collapsed ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                          </button>
+                        )}
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDot}`} />
+                        <span className={`truncate text-ui font-medium ${active ? 'text-fg' : 'text-fg-2 group-hover:text-fg'}`}>
+                          {item.title}
+                        </span>
+                        {!isChild && children.length > 0 && (
+                          <span className="chip tone-neutral font-mono tabular-nums shrink-0">{children.length}</span>
+                        )}
+                      </div>
+                      <span className="text-2xs font-mono tabular-nums text-fg-faint shrink-0">
+                        {item.currentRound}/{item.maxRounds}
                       </span>
                     </div>
-                    <span className="text-2xs font-mono tabular-nums text-fg-faint shrink-0">
-                      {s.currentRound}/{s.maxRounds}
-                    </span>
-                  </div>
 
-                  <div className="mt-1 pl-3.5 flex items-center justify-between gap-2">
-                    <span className="truncate text-xs text-fg-muted">
-                      {s.participants.map((p) => `@${p}`).join(' · ')}
-                    </span>
-                    <div
-                      className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => openSessionModal(s)}
-                        aria-label="编辑会话"
-                        title="编辑会话"
-                        className="p-1 rounded-md hover:bg-elevated text-fg-muted hover:text-fg transition-colors"
+                    <div className="mt-1 pl-3.5 flex items-center justify-between gap-2">
+                      <span className="truncate text-xs text-fg-muted">
+                        {item.participants.map((p) => `@${p}`).join(' · ')}
+                      </span>
+                      <div
+                        className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <Pencil className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleFork(s.id)}
-                        aria-label="分叉会话"
-                        title="分叉会话"
-                        className="p-1 rounded-md hover:bg-elevated text-fg-muted hover:text-fg transition-colors"
-                      >
-                        <GitFork className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(s.id, s.title)}
-                        aria-label="删除会话"
-                        title="删除会话"
-                        className="p-1 rounded-md hover:bg-danger/15 text-fg-muted hover:text-danger transition-colors"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                        {!isChild && (item.depth ?? 0) === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSpawningParentId((cur) => (cur === item.id ? null : item.id));
+                              setSpawnTitle('');
+                            }}
+                            aria-label="派生子会话"
+                            title="派生受控子会话"
+                            className="p-1 rounded-md hover:bg-elevated text-fg-muted hover:text-accent-text transition-colors"
+                          >
+                            <GitBranchPlus className="w-3 h-3" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openSessionModal(item)}
+                          aria-label="编辑会话"
+                          title="编辑会话"
+                          className="p-1 rounded-md hover:bg-elevated text-fg-muted hover:text-fg transition-colors"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleFork(item.id)}
+                          aria-label="分叉会话"
+                          title="分叉会话"
+                          className="p-1 rounded-md hover:bg-elevated text-fg-muted hover:text-fg transition-colors"
+                        >
+                          <GitFork className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(item.id, item.title)}
+                          aria-label="删除会话"
+                          title="删除会话"
+                          className="p-1 rounded-md hover:bg-danger/15 text-fg-muted hover:text-danger transition-colors"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
                   </div>
+                );
+              };
+
+              return (
+                <div key={s.id} className="space-y-0.5">
+                  {renderSessionRow(s, false)}
+                  {spawningParentId === s.id && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleSpawnSubSession(s.id);
+                      }}
+                      className="ml-4 pl-2.5 border-l border-line flex items-center gap-1.5 py-1"
+                    >
+                      <input
+                        type="text"
+                        value={spawnTitle}
+                        onChange={(e) => setSpawnTitle(e.target.value)}
+                        placeholder="子会话标题..."
+                        className="input h-7 text-xs flex-1 min-w-0"
+                        autoFocus
+                      />
+                      <button type="submit" disabled={!spawnTitle.trim()} className="btn btn-primary btn-sm h-7 px-2">
+                        派生
+                      </button>
+                    </form>
+                  )}
+                  {children.length > 0 && !collapsed && (
+                    <div className="ml-4 pl-2 border-l border-line space-y-0.5">
+                      {children.map((ch) => renderSessionRow(ch, true))}
+                    </div>
+                  )}
                 </div>
               );
             })

@@ -144,6 +144,8 @@ export interface RunProcessOptions {
   args: string[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  /** Strip sensitive host env vars (*_KEY, *_SECRET, *_TOKEN, *_PASSWORD, AGENT_BRIDGE_*) */
+  scrubEnv?: boolean;
   stdin?: string | null;
   timeoutMs?: number;
   maxOutputBytes?: number;
@@ -151,6 +153,27 @@ export interface RunProcessOptions {
   onChunk?: (ev: { stream: 'stdout' | 'stderr'; text: string }) => void;
   /** Optional direct executable bypass (e.g., powershell.exe for verification commands) */
   rawExecutable?: boolean;
+}
+
+const SENSITIVE_ENV_KEY_RE =
+  /(?:_KEY|_SECRET|_TOKEN|_PASSWORD|_PASSWD|_CREDENTIAL|PRIVATE_KEY|AUTH_HEADER|COOKIE|AGENT_BRIDGE_)/i;
+
+export function buildScrubbedEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  extraEnv?: NodeJS.ProcessEnv
+): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (v === undefined) continue;
+    if (SENSITIVE_ENV_KEY_RE.test(k)) continue;
+    clean[k] = v;
+  }
+  return {
+    ...clean,
+    NO_COLOR: '1',
+    FORCE_COLOR: '0',
+    ...(extraEnv || {}),
+  };
 }
 
 export interface RunProcessResult {
@@ -230,12 +253,14 @@ export function runProcess(opts: RunProcessOptions): Promise<RunProcessResult> {
       detached: process.platform !== 'win32',
       windowsHide: true,
       stdio: [opts.stdin !== undefined && opts.stdin !== null ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        NO_COLOR: '1',
-        FORCE_COLOR: '0',
-        ...(opts.env || {}),
-      },
+      env: opts.scrubEnv
+        ? buildScrubbedEnv(process.env, opts.env)
+        : {
+            ...process.env,
+            NO_COLOR: '1',
+            FORCE_COLOR: '0',
+            ...(opts.env || {}),
+          },
     });
 
     // Guard child.stdin immediately against EPIPE crashes if child exits early

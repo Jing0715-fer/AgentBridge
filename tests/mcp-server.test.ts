@@ -47,12 +47,12 @@ describe('Official MCP SDK v2 Server & --profile Security Enforcement', () => {
     await hub.close();
   });
 
-  it('enforces --profile read_only (only 11 read tools, blocks writes/sends/merges)', async () => {
+  it('enforces --profile read_only (only 17 read tools, blocks writes/sends/merges)', async () => {
     const conn = await connectMcpClient(hub, 'read_only');
     try {
       const { tools } = await conn.client.listTools();
       const names = tools.map((t) => t.name);
-      assert.equal(names.length, 11);
+      assert.equal(names.length, 17);
       assert.ok(names.includes('bridge_get_status'));
       assert.ok(names.includes('bridge_get_session_budget'));
       assert.ok(names.includes('bridge_get_worktree_diff'));
@@ -60,10 +60,19 @@ describe('Official MCP SDK v2 Server & --profile Security Enforcement', () => {
       assert.ok(names.includes('bridge_search_memory'));
       assert.ok(names.includes('bridge_list_session_tasks'));
       assert.ok(names.includes('bridge_list_control_plane_workspaces'));
+      assert.ok(names.includes('bridge_list_model_pool'));
+      assert.ok(names.includes('bridge_resolve_model_route'));
+      assert.ok(names.includes('bridge_list_skills'));
+      assert.ok(names.includes('bridge_match_skills'));
+      assert.ok(names.includes('bridge_list_schedules'));
+      assert.ok(names.includes('bridge_list_eval_suites'));
       assert.ok(!names.includes('bridge_send_message'));
+      assert.ok(!names.includes('bridge_steer_session'));
       assert.ok(!names.includes('bridge_update_task_status'));
       assert.ok(!names.includes('bridge_propose_file_write'));
       assert.ok(!names.includes('bridge_provision_worktree'));
+      assert.ok(!names.includes('bridge_run_workflow'));
+      assert.ok(!names.includes('bridge_run_eval_suite'));
       assert.ok(!names.includes('run_codex_task'));
 
       const blocked = await conn.client.callTool({
@@ -111,7 +120,11 @@ describe('Official MCP SDK v2 Server & --profile Security Enforcement', () => {
       assert.ok(names.includes('bridge_preview_delivery'));
       assert.ok(names.includes('bridge_update_task_status'));
       assert.ok(names.includes('bridge_distill_memory'));
-      // Hard security boundary: MCP must NEVER expose irreversible merge/push/commit/pr-draft/approve tools
+      assert.ok(names.includes('bridge_steer_session'));
+      assert.ok(names.includes('bridge_distill_skill_preview'));
+      assert.ok(names.includes('bridge_run_workflow'));
+      assert.ok(names.includes('bridge_run_eval_suite'));
+      // Hard security boundary: MCP must NEVER expose irreversible merge/push/commit/pr-draft/approve/security-admin tools
       for (const forbidden of [
         'bridge_merge_worktree',
         'bridge_worktree_merge',
@@ -119,6 +132,9 @@ describe('Official MCP SDK v2 Server & --profile Security Enforcement', () => {
         'bridge_deliver_commit',
         'bridge_deliver_pr_draft',
         'bridge_approve_plan',
+        'bridge_create_api_key',
+        'bridge_revoke_api_key',
+        'bridge_modify_dlp',
       ]) {
         assert.ok(!names.includes(forbidden), `Forbidden tool ${forbidden} must never be exposed via MCP`);
       }
@@ -132,11 +148,14 @@ describe('Official MCP SDK v2 Server & --profile Security Enforcement', () => {
       const sessJson = JSON.parse((created.content as Array<{ text: string }>)[0]!.text);
       assert.equal(sessJson.title, 'MCP Created Session');
 
-      // Read MCP Resources (including v4.1 resources)
+      // Read MCP Resources (including v4.1 & v4.3 resources)
       const resList = await conn.client.listResources();
       assert.ok(resList.resources.some((r) => r.uri === 'agentbridge://workspace/ledger'));
       assert.ok(resList.resources.some((r) => r.uri === 'agentbridge://control-plane/workspaces'));
       assert.ok(resList.resources.some((r) => r.uri === 'agentbridge://deliveries/recent'));
+      assert.ok(resList.resources.some((r) => r.uri === 'agentbridge://model-pool'));
+      assert.ok(resList.resources.some((r) => r.uri === 'agentbridge://skills'));
+      assert.ok(resList.resources.some((r) => r.uri === 'agentbridge://schedules'));
       const metricsRes = await conn.client.readResource({ uri: 'agentbridge://metrics/collaboration' });
       assert.ok(metricsRes.contents[0]?.text?.includes('summary'));
       const wsRes = await conn.client.readResource({ uri: 'agentbridge://control-plane/workspaces' });

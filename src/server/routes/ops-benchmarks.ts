@@ -3,7 +3,8 @@ import type { Hono } from 'hono';
 import { LedgerCategorySchema, type LedgerCategory } from '../../shared/schemas.js';
 import type { AppContext } from '../app-context.js';
 import { buildWorkspaceRepoMap } from '../context/repo-map.js';
-import { runGovernanceDoctor } from '../control-plane/doctor.js';
+import { runGovernanceDoctor, runGovernanceDoctorFix } from '../control-plane/doctor.js';
+import { createOnboardingDemoSandbox } from '../providers/demo-sandbox-provider.js';
 import { resolveSafeWorkingDir } from '../security/policy.js';
 import {
   createHotBackup,
@@ -18,6 +19,18 @@ import {
   buildProviderParetoBenchmarks,
   recommendParetoProvider,
 } from '../telemetry/metrics-budget.js';
+import {
+  buildSessionWaterfall,
+  exportSpansToOtlp,
+  getOtlpConfig,
+  recordSessionSpan,
+  saveOtlpConfig,
+} from '../telemetry/otlp-exporter.js';
+import {
+  exportProjectBundle,
+  importProjectBundle,
+  scaffoldProjectWorkspace,
+} from '../workflows/project-bundle.js';
 
 function csvCell(value: string | number): string {
   const str = String(value ?? '');
@@ -166,5 +179,103 @@ export function registerOpsBenchmarkRoutes(app: Hono, ctx: AppContext): void {
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 403);
     }
+  });
+
+  // v4.4 M25: Interactive Session Trace Waterfall & Zero-Dep OTLP/HTTP JSON Exporter
+  app.get('/api/sessions/:id/waterfall', (c) => {
+    const wf = buildSessionWaterfall(ctx.store, c.req.param('id'));
+    if (!wf) return c.json({ error: 'Session not found' }, 404);
+    return c.json(wf);
+  });
+
+  app.get('/api/ops/otlp', (c) => {
+    return c.json({ config: getOtlpConfig(ctx.store) });
+  });
+
+  app.patch('/api/ops/otlp', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as Partial<{
+      enabled: boolean;
+      endpoint: string;
+      serviceName: string;
+      headersEnv: string;
+    }> | null;
+    if (!body) return c.json({ error: '参数无效' }, 400);
+    try {
+      const config = saveOtlpConfig(ctx.store, body);
+      return c.json({ ok: true, config });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : '保存 OTLP 配置失败' }, 400);
+    }
+  });
+
+  app.post('/api/ops/otlp/test', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { endpoint?: string };
+    const now = Date.now();
+    const probeSpan = recordSessionSpan(ctx.store, {
+      sessionId: null,
+      kind: 'agent_turn',
+      name: 'agentbridge.otlp.test_probe',
+      status: 'ok',
+      startMs: now - 12,
+      endMs: now,
+      attributes: { probe: true, version: '4.4.0' },
+    });
+    const res = await exportSpansToOtlp(ctx.store, [probeSpan], body.endpoint);
+    return c.json(res, res.ok ? 200 : 502);
+  });
+
+  // v4.4 M25: Portable Sanitized Project Bundles & Workspace Scaffold
+  app.post('/api/ops/bundle/export', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { repoDir?: string };
+    try {
+      const safeDir = resolveSafeWorkingDir(ctx.store.getConfig(), body.repoDir || null);
+      return c.json(exportProjectBundle(ctx.store, safeDir));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : '导出失败' }, 403);
+    }
+  });
+
+  app.post('/api/ops/bundle/import', async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      repoDir?: string;
+      bundle?: unknown;
+      dryRun?: boolean;
+      overwrite?: boolean;
+    } | null;
+    if (!body?.bundle) return c.json({ error: '缺少 bundle 数据' }, 400);
+    try {
+      const safeDir = resolveSafeWorkingDir(ctx.store.getConfig(), body.repoDir || null);
+      const result = importProjectBundle(ctx.store, safeDir, body.bundle, {
+        dryRun: Boolean(body.dryRun),
+        overwrite: Boolean(body.overwrite),
+      });
+      return c.json({ ok: true, ...result }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : '导入失败' }, 400);
+    }
+  });
+
+  app.post('/api/ops/scaffold', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { repoDir?: string; force?: boolean };
+    try {
+      const safeDir = resolveSafeWorkingDir(ctx.store.getConfig(), body.repoDir || null);
+      const res = scaffoldProjectWorkspace(safeDir, { force: Boolean(body.force) });
+      return c.json({ ok: true, ...res }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : '初始化失败' }, 403);
+    }
+  });
+
+  // v4.6 M31: Zero-API-Key Onboarding Demo Sandbox
+  app.post('/api/ops/onboarding/demo', (c) => {
+    const res = createOnboardingDemoSandbox(ctx);
+    return c.json({ ok: true, ...res }, 201);
+  });
+
+  // v4.6 M34: Self-Healing Governance Doctor (--fix)
+  app.post('/api/ops/doctor/fix', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { repoDir?: string; dryRun?: boolean };
+    const res = runGovernanceDoctorFix(ctx.store, { repoDir: body.repoDir, dryRun: Boolean(body.dryRun) });
+    return c.json(res, res.ok ? 200 : 422);
   });
 }

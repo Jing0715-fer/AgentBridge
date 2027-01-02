@@ -417,7 +417,7 @@ describe('v4.1 Scheduler & Autonomous Cron Engine E2E', () => {
     const docRes = await fetch(`${hub.url}/api/ops/doctor`, { headers: hub.authHeaders });
     assert.equal(docRes.status, 200);
     const docData = (await docRes.json()) as { checks: Array<{ id: string; status: string; detail: string }> };
-    assert.equal(docData.checks.length, 6);
+    assert.ok(docData.checks.length >= 6);
     const schedCheck = docData.checks.find((c) => c.id === 'scheduler_health');
     assert.ok(schedCheck, 'Expected 6th check scheduler_health in Governance Doctor');
     // Subtest 3 tripped 1 circuit breaker -> scheduler_health should warn with cron history guidance

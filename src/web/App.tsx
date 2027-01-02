@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect } from 'react';
-import { Command, Menu, Moon, Smartphone, Sun } from 'lucide-react';
+import { Bell, BellOff, Command, Menu, Moon, Smartphone, Sun } from 'lucide-react';
 import { ChatView } from './components/ChatView';
 import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -43,6 +43,8 @@ export function App() {
   const setSidebarOpen = useAppStore((s) => s.setSidebarOpen);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const setPairingModalOpen = useAppStore((s) => s.setPairingModalOpen);
+  const desktopNotifyEnabled = useAppStore((s) => s.desktopNotifyEnabled);
+  const toggleDesktopNotify = useAppStore((s) => s.toggleDesktopNotify);
   const sessionModalOpen = useAppStore((s) => s.sessionModalState.open);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const htmlPreviewOpen = useAppStore((s) => s.htmlPreviewCode !== null);
@@ -136,7 +138,7 @@ export function App() {
               className="w-6 h-6 rounded-md ring-1 ring-inset ring-white/10 shrink-0"
             />
             <span className="text-sm font-semibold tracking-tight text-fg">AgentBridge</span>
-            <span className="chip tone-neutral font-mono">v4.1</span>
+            <span className="chip tone-neutral font-mono">v4.5</span>
           </div>
           {config && (
             <span
@@ -166,6 +168,17 @@ export function App() {
             <span className={`w-1.5 h-1.5 rounded-full ${sseBadge.dot}`} />
             <span className="hidden md:inline">{sseBadge.text}</span>
           </span>
+
+          <button
+            type="button"
+            data-testid="desktop-notify-toggle"
+            onClick={() => void toggleDesktopNotify()}
+            title={desktopNotifyEnabled ? '桌面实时通知已开启（点击关闭）' : '开启桌面实时通知（门禁/DLP/熔断提醒）'}
+            aria-label="切换桌面通知"
+            className={`btn btn-ghost btn-icon ${desktopNotifyEnabled ? 'text-accent-text' : ''}`}
+          >
+            {desktopNotifyEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+          </button>
 
           <button
             type="button"

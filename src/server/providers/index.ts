@@ -1,5 +1,6 @@
 import type { ExternalMcpRegistry } from '../mcp/external-mcp-registry.js';
 import type { BlobStore } from '../storage/blob-store.js';
+import type { SecurityAuditRepo } from '../storage/db-security-audit.js';
 import { ClaudeCodeProvider } from './claude-code.js';
 import { CodexProvider } from './codex.js';
 import { GeminiCliProvider } from './gemini-cli.js';
@@ -15,6 +16,7 @@ export function createDefaultProviderRegistry(
     geminiEnabled?: boolean;
     geminiAutoStart?: boolean;
     externalMcp?: ExternalMcpRegistry;
+    security?: SecurityAuditRepo;
   }
 ): { registry: ProviderRegistry; geminiWeb: GeminiWebProvider } {
   const registry = new ProviderRegistry();
@@ -28,7 +30,7 @@ export function createDefaultProviderRegistry(
   registry.register(new WorkBuddyProvider());
   registry.register(new ClaudeCodeProvider());
   registry.register(new GeminiCliProvider());
-  registry.register(new OpenAiCompatProvider(opts?.externalMcp));
+  registry.register(new OpenAiCompatProvider(opts?.externalMcp, undefined, opts?.security));
   return { registry, geminiWeb };
 }
 

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Circle, Clock, ListChecks, Plus, Trash2, XCircle } from 'lucide-react';
+import { CheckCircle2, Circle, Clock, GitFork, List, ListChecks, Plus, Trash2, XCircle } from 'lucide-react';
 import type { Session, SessionTask, SessionTaskStatus } from '@shared/schemas';
 import { apiFetch } from '@web/api/client';
 import { useAppStore } from '@web/store/useAppStore';
+import { TaskDagGraph } from './TaskDagGraph';
 
 const NEXT_STATUS: Record<SessionTaskStatus, SessionTaskStatus> = {
   pending: 'completed',
@@ -22,6 +23,7 @@ export function SessionTaskBoard({
   const pushToast = useAppStore((s) => s.pushToast);
   const liveTasks = useAppStore((s) => s.sessionTasks[session.id]);
   const [tasks, setTasks] = useState<SessionTask[]>(initialTasks);
+  const [viewMode, setViewMode] = useState<'list' | 'dag'>('list');
   const [title, setTitle] = useState('');
   const [owner, setOwner] = useState('');
 
@@ -86,13 +88,41 @@ export function SessionTaskBoard({
           <span>Task DAG 子任务板</span>
         </div>
         {tasks.length > 0 && (
-          <span className="chip tone-neutral font-mono tabular-nums">
-            {doneCount}/{tasks.length}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <div className="inline-flex items-center rounded-md bg-elevated p-0.5 border border-line">
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                title="列表视图"
+                className={`px-1.5 h-5 rounded text-2xs inline-flex items-center gap-1 cursor-pointer ${
+                  viewMode === 'list' ? 'bg-surface text-fg shadow-card' : 'text-fg-muted'
+                }`}
+              >
+                <List className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('dag')}
+                title="SVG DAG 拓扑图"
+                className={`px-1.5 h-5 rounded text-2xs inline-flex items-center gap-1 cursor-pointer ${
+                  viewMode === 'dag' ? 'bg-surface text-fg shadow-card' : 'text-fg-muted'
+                }`}
+              >
+                <GitFork className="w-3 h-3" />
+              </button>
+            </div>
+            <span className="chip tone-neutral font-mono tabular-nums">
+              {doneCount}/{tasks.length}
+            </span>
+          </div>
         )}
       </div>
 
-      {tasks.length > 0 && (
+      {tasks.length > 0 && viewMode === 'dag' && (
+        <TaskDagGraph tasks={tasks} onSelectTask={(t) => void cycleStatus(t)} />
+      )}
+
+      {tasks.length > 0 && viewMode === 'list' && (
         <div className="space-y-1.5">
           {tasks.map((t) => {
             const icon =
