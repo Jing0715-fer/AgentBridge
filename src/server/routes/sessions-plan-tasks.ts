@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import { z } from 'zod';
+import { bindMemorySourceFiles } from '../memory/memory-drift-guard.js';
 import {
   BudgetPolicySchema,
   DebatePresetIdSchema,
@@ -296,6 +297,19 @@ export function registerSessionPlanTaskRoutes(app: Hono, ctx: AppContext): void 
         createdAt: nowIso(),
       };
       ctx.store.insertLedgerEntry(entry);
+      // M41: Auto-bind mentioned workspace files for FTS5 memory drift guard
+      if (ws && (entry.category === 'architecture' || entry.category === 'pitfall')) {
+        try {
+          const matches = Array.from(
+            new Set(
+              `${entry.title} ${entry.summary}`.match(/[a-zA-Z0-9_./-]+\.(?:ts|tsx|js|mjs|json|py|md|yml|yaml)/g) || []
+            )
+          ).slice(0, 6);
+          if (matches.length > 0) {
+            bindMemorySourceFiles(ctx.store.db, entry.id, ws, matches);
+          }
+        } catch {}
+      }
       existingTitles.add(entry.title.toLowerCase());
       created.push(entry);
     }

@@ -78,14 +78,18 @@ export async function executeCoreToolCall(
   const ok = (result: unknown) => ({ handled: true, result });
   switch (name) {
     case 'bridge_get_status': {
-      const data = await req('/api/state');
+      const data = (await req('/api/state')) as {
+        config?: unknown;
+        activeTurns?: unknown;
+        sessions?: Array<{ id: string; title: string; status: string; currentRound: number; maxRounds: number; participants: string[] }>;
+      };
       return ok({
         hub: `${meta.host}:${meta.port}`,
         thisAgent: meta.agent,
         profile: meta.profile,
         config: data.config,
         activeTurns: data.activeTurns,
-        sessions: (data.sessions || []).map((s: any) => ({ id: s.id, title: s.title, status: s.status, round: `${s.currentRound}/${s.maxRounds}`, participants: s.participants })),
+        sessions: (data.sessions || []).map((s) => ({ id: s.id, title: s.title, status: s.status, round: `${s.currentRound}/${s.maxRounds}`, participants: s.participants })),
       });
     }
     case 'bridge_list_sessions': return ok(await req('/api/sessions'));

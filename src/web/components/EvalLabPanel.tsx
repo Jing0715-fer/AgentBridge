@@ -6,6 +6,9 @@ import { useAppStore } from '@web/store/useAppStore';
 const CanaryExperimentsTab = lazy(() =>
   import('./CanaryExperimentsTab').then((m) => ({ default: m.CanaryExperimentsTab }))
 );
+const FlywheelCard = lazy(() =>
+  import('./FlywheelCard').then((m) => ({ default: m.FlywheelCard }))
+);
 
 interface EvalSuiteDto {
   id: string;
@@ -367,6 +370,9 @@ export function EvalLabPanel() {
       )}
       </>
       )}
+      <Suspense fallback={null}>
+        <FlywheelCard />
+      </Suspense>
     </div>
   );
 }

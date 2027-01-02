@@ -87,6 +87,30 @@ export async function executeTurnAutoVerifyGate(
     const priorRuns = store.listVerificationRuns(latest.id, 10);
     store.addVerificationRun(run);
     store.markLatestTurnTelemetryVerify(latest.id, run.ok);
+    // M41: Closed-loop Bandit feedback & Replay snapshot capture on verification completion
+    try {
+      const recentTel = store.listTurnTelemetry({ sessionId: latest.id, limit: 1 })[0];
+      const armId = recentTel?.providerId || latest.participants[0] || 'unknown';
+      const estCost = recentTel ? Number((((recentTel.estInputTokens + recentTel.estOutputTokens) / 1_000_000) * 3).toFixed(6)) : 0;
+      store.bandit.recordFeedback({
+        armId,
+        taskClass: 'code_fix',
+        reward: run.ok ? 1 : 0,
+        costUsd: estCost,
+        latencyMs: run.durationMs,
+      });
+      store.replay.capture({
+        sessionId: latest.id,
+        turnIndex: latest.currentRound,
+        agentId: recentTel?.agentId || 'verifier',
+        modelId: recentTel?.model || armId,
+        promptText: `verify:${run.command}`,
+        outputText: [run.stdout, run.stderr].filter(Boolean).join('\n').slice(0, 6000) || (run.ok ? 'PASS' : 'FAIL'),
+        verifyOk: run.ok,
+        estimatedUsd: estCost,
+        durationMs: run.durationMs,
+      });
+    } catch {}
     latest.lastAutoVerifyFingerprint = outcome.fingerprint;
 
     const outPreview = [run.stdout, run.stderr].filter(Boolean).join('\n').slice(0, 1200) || '(无输出)';

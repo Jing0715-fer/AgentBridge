@@ -1,3 +1,9 @@
+import { Suspense, lazy } from 'react';
+
+const BanditStatsCard = lazy(() =>
+  import('./BanditStatsCard').then((m) => ({ default: m.BanditStatsCard }))
+);
+
 interface CostAttributionData {
   totalTurns: number;
   totalTokens: number;
@@ -158,6 +164,9 @@ export function FinOpsPanel({
           )}
         </div>
       </div>
+      <Suspense fallback={null}>
+        <BanditStatsCard />
+      </Suspense>
     </div>
   );
 }

@@ -52,7 +52,7 @@ describe('Official MCP SDK v2 Server & --profile Security Enforcement', () => {
     try {
       const { tools } = await conn.client.listTools();
       const names = tools.map((t) => t.name);
-      assert.equal(names.length, 17);
+      assert.equal(names.length, 20);
       assert.ok(names.includes('bridge_get_status'));
       assert.ok(names.includes('bridge_get_session_budget'));
       assert.ok(names.includes('bridge_get_worktree_diff'));

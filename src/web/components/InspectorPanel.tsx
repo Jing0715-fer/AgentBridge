@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import { BookMarked, Bot, ClipboardList } from 'lucide-react';
+import { BookMarked, Bot, ClipboardList, History } from 'lucide-react';
 import { apiFetch } from '@web/api/client';
 import { useAppStore } from '@web/store/useAppStore';
 import type { BlackboardPayload } from './inspector/InspectorBlackboardTab';
@@ -10,6 +10,9 @@ const InspectorBlackboardTab = lazy(() =>
 );
 const InspectorAgentsTab = lazy(() =>
   import('./inspector/InspectorAgentsTab').then((m) => ({ default: m.InspectorAgentsTab }))
+);
+const ReplayDiffDrawer = lazy(() =>
+  import('./ReplayDiffDrawer').then((m) => ({ default: m.ReplayDiffDrawer }))
 );
 
 export function InspectorPanel() {
@@ -23,6 +26,7 @@ export function InspectorPanel() {
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
   const [bb, setBb] = useState<BlackboardPayload | null>(null);
+  const [replayOpen, setReplayOpen] = useState(false);
 
   const loadBlackboard = useCallback(async () => {
     if (!activeSessionId) {
@@ -85,6 +89,24 @@ export function InspectorPanel() {
           {tab === 'agents' && <InspectorAgentsTab activeSession={activeSession} agents={agents} />}
         </Suspense>
       </div>
+      {activeSessionId && (
+        <div className="px-3 py-2 border-t border-line flex items-center justify-between bg-elevated/40">
+          <span className="text-[11px] text-fg-muted">确定性回放与差异对比</span>
+          <button
+            type="button"
+            onClick={() => setReplayOpen(true)}
+            className="btn btn-secondary h-7 px-2.5 text-xs flex items-center gap-1"
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>Replay Diff</span>
+          </button>
+        </div>
+      )}
+      {replayOpen && activeSessionId && (
+        <Suspense fallback={null}>
+          <ReplayDiffDrawer sessionId={activeSessionId} onClose={() => setReplayOpen(false)} />
+        </Suspense>
+      )}
     </aside>
   );
 }

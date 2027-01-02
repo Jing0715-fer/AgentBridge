@@ -41,6 +41,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Verify OpenAPI to TypeScript SDK zero-drift
+        run: npm run check:sdk
+
       - name: Production build
         run: npm run build
 

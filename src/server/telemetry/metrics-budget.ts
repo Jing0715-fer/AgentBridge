@@ -129,7 +129,7 @@ export function recordTurnTelemetry(store: AgentBridgeStore, input: RecordTurnTe
     errorCode: input.ok ? null : input.errorCode || 'error',
   });
 
-  return store.addTurnTelemetry({
+  const saved = store.addTurnTelemetry({
     sessionId: input.sessionId,
     messageId: input.messageId ?? null,
     agentId: input.agentId,
@@ -145,6 +145,36 @@ export function recordTurnTelemetry(store: AgentBridgeStore, input: RecordTurnTe
     contextSavedChars,
     verifyPassed: input.verifyPassed ?? null,
   });
+
+  // M41: Auto-capture DLP-redacted Replay Snapshot & feed Bandit on turn outcome
+  if (input.sessionId) {
+    try {
+      const estCost = Number((((estInputTokens + estOutputTokens) / 1_000_000) * 3).toFixed(6));
+      const existing = store.replay.listBySession(input.sessionId, 1);
+      store.replay.capture({
+        sessionId: input.sessionId,
+        turnIndex: (existing[0]?.turnIndex ?? 0) + 1,
+        agentId: input.agentId,
+        modelId: input.model || input.providerId,
+        promptText: `turn:${input.agentId}:${input.providerId}`,
+        outputText: input.ok ? `ok(chars=${input.replyChars})` : `error:${input.errorCode || 'failed'}`,
+        verifyOk: input.verifyPassed ?? (input.ok ? null : false),
+        estimatedUsd: estCost,
+        durationMs: Math.max(0, Math.round(input.durationMs)),
+      });
+      if (!input.ok) {
+        store.bandit.recordFeedback({
+          armId: input.providerId,
+          taskClass: 'general',
+          reward: 0,
+          costUsd: estCost,
+          latencyMs: Math.max(0, Math.round(input.durationMs)),
+        });
+      }
+    } catch {}
+  }
+
+  return saved;
 }
 
 /**

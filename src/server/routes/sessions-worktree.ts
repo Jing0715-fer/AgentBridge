@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import type { AppContext } from '../app-context.js';
+import { previewMergeTrain } from '../git/merge-train.js';
 import type { WorktreeMergeStrategy } from '../git/worktree-manager.js';
 
 export function registerSessionWorktreeRoutes(app: Hono, ctx: AppContext): void {
@@ -34,11 +35,38 @@ export function registerSessionWorktreeRoutes(app: Hono, ctx: AppContext): void 
       cleanup?: boolean;
       confirmed?: boolean;
       autoCommitDirty?: boolean;
+      force?: boolean;
     };
     const strategy: WorktreeMergeStrategy =
       body.strategy === 'cherry_pick' || body.strategy === 'ff_only' ? body.strategy : 'squash';
     try {
-      const res = await ctx.worktrees.merge(c.req.param('id'), {
+      const sid = c.req.param('id');
+      // M41: Merge-Train conflict preflight guard before worktree merge (bypass with force: true)
+      if (!body.force) {
+        const wt = ctx.store.getSessionWorktree(sid);
+        if (wt && wt.status === 'active') {
+          const peers = ctx.store
+            .listSessionWorktrees('active')
+            .filter((w) => w.baseRepoDir === wt.baseRepoDir);
+          if (peers.length >= 2) {
+            const branches = peers.map((w) => w.branchName).filter(Boolean);
+            const preflight = await previewMergeTrain(ctx.store, wt.baseRepoDir, branches);
+            const hit = preflight.pairwise.find(
+              (p) => (p.branchA === wt.branchName || p.branchB === wt.branchName) && !p.clean
+            );
+            if (hit) {
+              return c.json(
+                {
+                  error: `Merge-Train 预检发现并发分支冲突（${hit.conflictFiles.join(', ') || '重叠变更'}），请先解决冲突或传入 force: true`,
+                  preflight,
+                },
+                409
+              );
+            }
+          }
+        }
+      }
+      const res = await ctx.worktrees.merge(sid, {
         strategy,
         commitMessage: body.commitMessage,
         cleanup: body.cleanup,

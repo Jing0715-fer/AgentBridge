@@ -5,7 +5,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'AgentBridge Hub Control Plane API',
-      version: '4.7.0',
+      version: '4.8.0',
       description:
         'Multi-agent collaboration workbench, deterministic replay, distributed remote workers, Bandit auto-router, canary optimizer, sandbox runner, and tamper-evident audit API.',
     },
@@ -107,6 +107,18 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       },
       '/api/security/audit/anchor': {
         post: { summary: 'Create an external audit hash-chain anchor checkpoint', responses: { '201': { description: 'Anchor created' } } },
+      },
+      '/api/flywheel/cases': {
+        get: { summary: 'List Failure-to-Eval-to-Bandit flywheel cases and summary', responses: { '200': { description: 'Flywheel cases list' } } },
+      },
+      '/api/flywheel/promote': {
+        post: { summary: 'Promote failed Turn Replay snapshot into regression Eval case', responses: { '201': { description: 'Flywheel case promoted' } } },
+      },
+      '/api/flywheel/cases/{id}/sweep': {
+        post: { summary: 'Run offline candidate-arm replay sweep and update Bandit priors', responses: { '200': { description: 'Sweep completed' } } },
+      },
+      '/api/flywheel/cases/{id}/crystallize': {
+        post: { summary: 'Crystallize winning flywheel lesson into drift-guarded memory', responses: { '201': { description: 'Lesson crystallized' } } },
       },
     },
   };

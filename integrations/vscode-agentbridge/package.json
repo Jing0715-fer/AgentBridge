@@ -1,15 +1,20 @@
 {
   "name": "agentbridge-vscode",
-  "displayName": "AgentBridge Approvals & Copilot",
-  "description": "Review AgentBridge write proposals in native VS Code diff and approve/reject without leaving your IDE.",
-  "version": "4.7.0",
+  "displayName": "AgentBridge Approvals, Workers & Copilot",
+  "description": "Review AgentBridge write proposals, monitor remote workers, and run governance preflight directly inside VS Code.",
+  "version": "4.8.0",
   "publisher": "agentbridge",
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": ["Other"],
-  "activationEvents": ["onView:agentbridgeApprovals"],
-  "main": "./src/extension.ts",
+  "activationEvents": ["onView:agentbridgeApprovals", "onView:agentbridgeWorkers"],
+  "main": "./dist/extension.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "package": "npx --yes @vscode/vsce package"
+  },
   "contributes": {
     "viewsContainers": {
       "activitybar": [
@@ -25,13 +30,18 @@
         {
           "id": "agentbridgeApprovals",
           "name": "Pending Approvals"
+        },
+        {
+          "id": "agentbridgeWorkers",
+          "name": "Remote Workers"
         }
       ]
     },
     "commands": [
-      { "command": "agentbridge.refresh", "title": "AgentBridge: Refresh Approvals" },
+      { "command": "agentbridge.refresh", "title": "AgentBridge: Refresh Approvals & Workers" },
       { "command": "agentbridge.approveWrite", "title": "AgentBridge: Approve Write Proposal" },
-      { "command": "agentbridge.rejectWrite", "title": "AgentBridge: Reject Write Proposal" }
+      { "command": "agentbridge.rejectWrite", "title": "AgentBridge: Reject Write Proposal" },
+      { "command": "agentbridge.triggerPreflight", "title": "AgentBridge: Run Merge-Train Preflight" }
     ],
     "configuration": {
       "title": "AgentBridge",

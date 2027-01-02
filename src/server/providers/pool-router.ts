@@ -1,3 +1,4 @@
+import { selectBanditArm } from './bandit-router.js';
 import type { ExternalMcpRegistry } from '../mcp/external-mcp-registry.js';
 import type { WriteService } from '../policy/write-service.js';
 import type { AgentBridgeStore } from '../storage/db.js';
@@ -233,14 +234,35 @@ export class ModelPoolRouter {
     });
 
     scored.sort((a, b) => a.info.score - b.info.score || a.ep.priority - b.ep.priority);
-    const winner = scored[0]!;
+
+    // M41: Thompson Sampling Bandit closed-loop selection when historical feedback exists
+    let winner = scored[0]!;
+    if (strategy === 'balanced' && scored.length >= 2) {
+      try {
+        const candidateIds = scored.map((s) => s.info.providerId);
+        const existingStats = this.store.bandit.listStats('general');
+        const hasSignal = existingStats.some((st) => candidateIds.includes(st.armId) && st.pulls > 0);
+        if (hasSignal) {
+          const picked = selectBanditArm(this.store.bandit, {
+            candidateArmIds: candidateIds,
+            taskClass: 'general',
+          });
+          const matched = scored.find((s) => s.info.providerId === picked.selectedArmId);
+          if (matched) {
+            winner = matched;
+            winner.info.reason = `${winner.info.reason} · Bandit(${picked.explored ? 'explore' : 'exploit'})`;
+          }
+        }
+      } catch {}
+    }
+
     return {
       selected: winner.ep,
       providerId: winner.info.providerId,
       model: winner.ep.defaultModel,
       strategyUsed: strategy,
       candidates: scored.map((s) => s.info),
-      fallbackProviderIds: scored.slice(1).map((s) => s.info.providerId),
+      fallbackProviderIds: scored.filter((s) => s !== winner).map((s) => s.info.providerId),
     };
   }
 

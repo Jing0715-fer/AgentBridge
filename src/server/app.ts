@@ -23,6 +23,7 @@ import { createAttachmentRoutes } from './routes/attachments.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createAutopilotRoutes } from './routes/autopilot.js';
 import { createBanditRoutes } from './routes/bandit.js';
+import { createFlywheelRoutes } from './routes/flywheel.js';
 import { createCanaryRoutes } from './routes/canary.js';
 import { createControlPlaneRoutes } from './routes/control-plane.js';
 import { createEvalRoutes } from './routes/evals.js';
@@ -189,6 +190,19 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
     scheduler.start(opts.schedulerTickMs ?? 5_000);
   }
 
+  // M41: Background remote worker expired-lease reaper
+  const workerLeaseTimer =
+    opts.startWatchdogs !== false
+      ? setInterval(() => {
+          try {
+            store.workers.reapExpiredLeases();
+          } catch {}
+        }, 30_000)
+      : null;
+  if (workerLeaseTimer && typeof workerLeaseTimer.unref === 'function') {
+    workerLeaseTimer.unref();
+  }
+
   const ctx: AppContext = {
     store,
     auth,
@@ -271,6 +285,7 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
   app.route('/', createReplayRoutes(ctx));
   app.route('/', createWorkerRoutes(ctx));
   app.route('/', createBanditRoutes(ctx));
+  app.route('/', createFlywheelRoutes(ctx));
   app.route('/', createOpenApiRoutes());
   app.route('/', createExternalMcpRoutes(ctx));
 
@@ -310,6 +325,7 @@ export function createAgentBridgeApp(opts: CreateAppOptions = {}): AgentBridgeIn
   });
 
   const dispose = () => {
+    if (workerLeaseTimer) clearInterval(workerLeaseTimer);
     scheduler.stop();
     watchdogs.stopAll();
     orchestrator.clearAllTimers();

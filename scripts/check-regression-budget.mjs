@@ -85,13 +85,13 @@ if (typeof pareto.summary?.p95LatencyMs === 'number' && pareto.summary.p95Latenc
 
 // v4.0 Modular Source Budget Gate
 const MODULE_SIZE_LIMITS_KB = {
-  'src/server/storage/db.ts': 68,
+  'src/server/storage/db.ts': 27,
   'src/server/storage/db-control-plane.ts': 25,
   'src/server/storage/db-telemetry.ts': 25,
   'src/server/storage/db-governance.ts': 25,
   'src/server/storage/db-backup.ts': 15,
   'src/server/storage/db-schedules.ts': 20,
-  'src/server/routes/sessions.ts': 26,
+  'src/server/routes/sessions.ts': 18,
   'src/server/routes/sessions-worktree.ts': 10,
   'src/server/routes/sessions-audit.ts': 25,
   'src/server/routes/sessions-visual-pr.ts': 16,
@@ -204,6 +204,18 @@ const MODULE_SIZE_LIMITS_KB = {
   'src/web/components/BanditStatsCard.tsx': 8,
   'src/server/git/merge-train.ts': 10,
   'src/server/memory/memory-drift-guard.ts': 8,
+  'src/shared/schemas.ts': 4,
+  'src/shared/schemas-core.ts': 12,
+  'src/shared/schemas-session.ts': 16,
+  'src/shared/schemas-governance.ts': 14,
+  'src/server/storage/db-bootstrap.ts': 14,
+  'src/server/routes/sessions-lifecycle.ts': 16,
+  'src/web/components/SessionModal.tsx': 23,
+  'src/web/components/session/SessionModalAdvancedSection.tsx': 10,
+  'src/server/storage/db-flywheel.ts': 10,
+  'src/server/evals/flywheel-service.ts': 10,
+  'src/server/routes/flywheel.ts': 8,
+  'src/web/components/FlywheelCard.tsx': 8,
 };
 const moduleSizesKb = {};
 for (const [relPath, maxKb] of Object.entries(MODULE_SIZE_LIMITS_KB)) {

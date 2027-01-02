@@ -4,9 +4,31 @@ import type { McpProfile } from '../shared/schemas.js';
 export type HubRequester = (
   pathname: string,
   opts?: { method?: string; body?: unknown; timeoutMs?: number }
-) => Promise<any>;
+) => Promise<unknown>;
 
 export const V42_MCP_READ_ONLY_TOOLS: Tool[] = [
+  {
+    name: 'bridge_replay_list',
+    description: 'List DLP-redacted deterministic Turn Replay snapshots for a session.',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionId: { type: 'string' }, limit: { type: 'number' } },
+      required: ['sessionId'],
+    },
+  },
+  {
+    name: 'bridge_bandit_stats',
+    description: 'Inspect Thompson Sampling Bandit arm statistics (quality, cost, latency) by task class.',
+    inputSchema: {
+      type: 'object',
+      properties: { taskClass: { type: 'string', enum: ['code_fix', 'review', 'plan', 'general'] } },
+    },
+  },
+  {
+    name: 'bridge_worker_pool_status',
+    description: 'Inspect registered remote workers, online status, and queued/leased jobs.',
+    inputSchema: { type: 'object', properties: {} },
+  },
   {
     name: 'bridge_list_model_pool',
     description: 'List configured OpenAI-Compatible Model Pool endpoints (excluding secret values) and routing policy.',
@@ -172,7 +194,7 @@ export async function readV42Resource(uri: string, request: HubRequester): Promi
 
 export async function executeV42ToolCall(
   name: string,
-  args: Record<string, any>,
+  args: Record<string, unknown>,
   request: HubRequester
 ): Promise<{ handled: boolean; result?: unknown }> {
   switch (name) {
@@ -212,7 +234,7 @@ export async function executeV42ToolCall(
     case 'bridge_steer_session':
       return {
         handled: true,
-        result: await request(`/api/sessions/${encodeURIComponent(args.sessionId)}/steer`, {
+        result: await request(`/api/sessions/${encodeURIComponent(String(args.sessionId || ''))}/steer`, {
           method: 'POST',
           body: {
             mode: args.mode || 'queue_next',
@@ -237,7 +259,7 @@ export async function executeV42ToolCall(
     case 'bridge_spawn_subsession':
       return {
         handled: true,
-        result: await request(`/api/sessions/${encodeURIComponent(args.parentSessionId)}/spawn-subsession`, {
+        result: await request(`/api/sessions/${encodeURIComponent(String(args.parentSessionId || ''))}/spawn-subsession`, {
           method: 'POST',
           body: {
             title: args.title,
@@ -252,7 +274,7 @@ export async function executeV42ToolCall(
     case 'bridge_run_workflow':
       return {
         handled: true,
-        result: await request(`/api/workflows/${encodeURIComponent(args.workflowId)}/run`, {
+        result: await request(`/api/workflows/${encodeURIComponent(String(args.workflowId || ''))}/run`, {
           method: 'POST',
           body: {
             input: args.input,
@@ -262,10 +284,24 @@ export async function executeV42ToolCall(
           timeoutMs: 120_000,
         }),
       };
+    case 'bridge_replay_list': {
+      const sid = encodeURIComponent(String(args.sessionId || ''));
+      const lim = Number(args.limit || 20);
+      return {
+        handled: true,
+        result: await request(`/api/replay/sessions/${sid}/snapshots?limit=${Number.isFinite(lim) ? lim : 20}`),
+      };
+    }
+    case 'bridge_bandit_stats': {
+      const qs = args.taskClass ? `?taskClass=${encodeURIComponent(String(args.taskClass))}` : '';
+      return { handled: true, result: await request(`/api/model-pool/bandit/stats${qs}`) };
+    }
+    case 'bridge_worker_pool_status':
+      return { handled: true, result: await request('/api/workers') };
     case 'bridge_run_eval_suite':
       return {
         handled: true,
-        result: await request(`/api/evals/suites/${encodeURIComponent(args.suiteId)}/run?sync=true`, {
+        result: await request(`/api/evals/suites/${encodeURIComponent(String(args.suiteId || ''))}/run?sync=true`, {
           method: 'POST',
           body: { sync: true },
           timeoutMs: 180_000,
