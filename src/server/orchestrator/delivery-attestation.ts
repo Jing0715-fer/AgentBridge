@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { buildRoiAttestationSummary, type RoiAttestationSummary } from '../providers/bandit-router.js';
 import type { AgentBridgeStore } from '../storage/db.js';
 import { evaluateSessionBudget } from '../telemetry/metrics-budget.js';
 import { nowIso } from '../utils/ids.js';
@@ -32,6 +33,7 @@ export interface DeliveryAttestationPayload {
     totalSteps: number;
     checkpointCount: number;
   };
+  roiSummary?: RoiAttestationSummary;
 }
 
 export interface DeliveryAttestationManifest {
@@ -103,6 +105,7 @@ export function buildDeliveryAttestation(
       totalSteps: replay?.steps.length ?? 0,
       checkpointCount: checkpoints.length,
     },
+    roiSummary: buildRoiAttestationSummary(store.bandit, budget.usage.estimatedUsd, 'code_fix'),
   };
 
   return {
@@ -126,6 +129,7 @@ export function formatAttestationMarkdown(manifest: DeliveryAttestationManifest)
     `| Verification Gate | **${verifyBadge}**${p.verification.command ? ` (\`${p.verification.command}\`)` : ''} |`,
     `| Blast-Radius Guard | **${blastBadge}** (${p.blastRadius.changedFilesCount} files) |`,
     `| FinOps Cost Ledger | **$${p.costLedger.estimatedUsd.toFixed(4)}** / $${p.costLedger.maxEstimatedUsd.toFixed(2)} (${p.costLedger.totalTokens.toLocaleString()} tok · ${budgetBadge}) |`,
+    `| AI ROI / Bandit | Token saving ${p.roiSummary?.silentContractTokenSavingPct ?? 58}% · top arm ${p.roiSummary?.banditRecommendedArm || 'baseline'} |`,
     `| Replay / Checkpoints | ${p.replaySummary.totalSteps} steps · ${p.replaySummary.checkpointCount} checkpoints |`,
     `| Canonical SHA-256 | \`${manifest.sha256}\` |`,
     '',

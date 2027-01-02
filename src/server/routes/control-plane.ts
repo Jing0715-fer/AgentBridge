@@ -20,6 +20,7 @@ import {
 import { handlePrCommentCopilot } from '../control-plane/pr-comment-copilot.js';
 import { resolveRepoBlastRadiusPolicy } from '../control-plane/workspace-profile.js';
 import { launchIssueAutopilot } from '../git/issue-autopilot.js';
+import { previewMergeTrain } from '../git/merge-train.js';
 import { evaluateBlastRadius } from '../orchestrator/blast-radius-guard.js';
 import { buildDeliveryAttestation } from '../orchestrator/delivery-attestation.js';
 import { nowIso, uid } from '../utils/ids.js';
@@ -277,6 +278,19 @@ export function createControlPlaneRoutes(ctx: AppContext): Hono {
       queue,
       recentDeliveries: ctx.store.listDeliveryRecords({ limit: 30 }),
     });
+  });
+
+  // v4.7 M40: Read-only Merge-Train Conflict Preflight
+  app.post('/api/control-plane/delivery-queue/preflight', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      repoDir?: string;
+      branches?: string[];
+      baseRef?: string;
+    };
+    const repoDir = body.repoDir?.trim() || ctx.store.getConfig().writePolicy.defaultWorkspace || process.cwd();
+    const branches = Array.isArray(body.branches) ? body.branches.map(String) : [];
+    const report = await previewMergeTrain(ctx.store, repoDir, branches, body.baseRef || 'HEAD');
+    return c.json(report);
   });
 
   // v3.4: Batch-merge eligible LOW-risk, green-verified, conflict-free deliveries

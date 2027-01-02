@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { scanMemoryDrift } from '../memory/memory-drift-guard.js';
 import type { AgentBridgeStore } from '../storage/db.js';
 import { getDatabaseHealth, verifyHotBackup } from '../storage/db-backup.js';
 import { buildProviderParetoBenchmarks } from '../telemetry/metrics-budget.js';
@@ -248,6 +249,23 @@ export function runGovernanceDoctor(
     },
   });
 
+  // 10. v4.7 Memory Drift, Rotated Key Grace Hygiene & External Audit Anchor
+  const drift = scanMemoryDrift(store.db, repoDir);
+  const anchors = store.security.listAuditAnchors(1);
+  const hygieneWarn = expiredKeys > 0 || drift.staleCount > 0;
+  checks.push({
+    id: 'memory_and_key_hygiene',
+    title: '记忆漂移、轮换密钥与审计外部锚定',
+    status: hygieneWarn ? 'warn' : 'pass',
+    detail: `漂移记忆 ${drift.staleCount}/${drift.scanned} · 待清理过期/宽限密钥 ${expiredKeys} · 外部锚点 ${anchors[0] ? `#${anchors[0].seq}` : '暂无'}`,
+    metrics: {
+      scannedMemories: drift.scanned,
+      staleMemories: drift.staleCount,
+      expiredKeys,
+      latestAnchorSeq: anchors[0]?.seq ?? null,
+    },
+  });
+
   const hasFail = checks.some((c) => c.status === 'fail');
   const hasWarn = checks.some((c) => c.status === 'warn');
   const overall: DoctorCheckStatus = hasFail ? 'fail' : hasWarn ? 'warn' : 'pass';
@@ -314,6 +332,29 @@ export function runGovernanceDoctorFix(
     detail: chain.ok
       ? `审计链完整 (${chain.verifiedEntries}/${chain.totalEntries})`
       : `警告: 审计链在 ${chain.brokenAtId} 处异常 (${chain.error})`,
+  });
+
+  // 3. Purge Expired Grace Keys & Scan Memory Drift (M40)
+  const expiredCount = store.security.countExpiredUnrevokedKeys();
+  const purged = !dryRun && expiredCount > 0 ? store.security.purgeExpiredGraceKeys() : 0;
+  actions.push({
+    id: 'purge_grace_keys',
+    title: '清理已过期的轮换宽限期密钥',
+    applied: !dryRun && purged > 0,
+    dryRun,
+    detail: dryRun
+      ? `[dry-run] 检测到 ${expiredCount} 个过期/宽限密钥待吊销`
+      : `已自动吊销 ${purged} 个过期宽限密钥`,
+  });
+
+  const targetRepo = opts.repoDir || store.getConfig().writePolicy.defaultWorkspace || process.cwd();
+  const drift = scanMemoryDrift(store.db, targetRepo);
+  actions.push({
+    id: 'memory_drift_scan',
+    title: '扫描并标记跨会话记忆漂移',
+    applied: !dryRun && drift.markedStale > 0,
+    dryRun,
+    detail: `扫描 ${drift.scanned} 条绑定源码记忆，当前漂移标旧 ${drift.staleCount} 条`,
   });
 
   const reportAfter = runGovernanceDoctor(store, { repoDir: opts.repoDir });

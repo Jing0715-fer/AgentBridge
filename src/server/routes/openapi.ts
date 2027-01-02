@@ -5,9 +5,9 @@ export function buildOpenApiDocument(): Record<string, unknown> {
     openapi: '3.1.0',
     info: {
       title: 'AgentBridge Hub Control Plane API',
-      version: '4.6.0',
+      version: '4.7.0',
       description:
-        'Multi-agent collaboration workbench, governance control plane, scheduler, canary optimizer, sandbox runner, and tamper-evident audit API.',
+        'Multi-agent collaboration workbench, deterministic replay, distributed remote workers, Bandit auto-router, canary optimizer, sandbox runner, and tamper-evident audit API.',
     },
     servers: [{ url: 'http://127.0.0.1:3880', description: 'Local AgentBridge Hub' }],
     components: {
@@ -37,14 +37,46 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         get: { summary: 'List sessions', responses: { '200': { description: 'Sessions list' } } },
         post: { summary: 'Create a new collaboration session', responses: { '201': { description: 'Session created' } } },
       },
+      '/api/sessions/{id}/replay/snapshots': {
+        get: { summary: 'List deterministic turn replay snapshots for a session', responses: { '200': { description: 'Snapshots' } } },
+        post: { summary: 'Capture a DLP-redacted turn replay snapshot', responses: { '201': { description: 'Snapshot created' } } },
+      },
+      '/api/sessions/{id}/replay/run': {
+        post: { summary: 'Execute zero-side-effect deterministic replay and diff', responses: { '201': { description: 'Replay result' } } },
+      },
+      '/api/replay/diff': {
+        get: { summary: 'Compute side-by-side diff between two replay snapshots', responses: { '200': { description: 'Diff summary' } } },
+      },
+      '/api/workers': {
+        get: { summary: 'List registered distributed remote workers', responses: { '200': { description: 'Workers' } } },
+      },
+      '/api/workers/register': {
+        post: { summary: 'Register or refresh a distributed remote worker', responses: { '201': { description: 'Worker registered' } } },
+      },
+      '/api/workers/jobs': {
+        get: { summary: 'List remote worker sandbox jobs', responses: { '200': { description: 'Jobs' } } },
+        post: { summary: 'Enqueue a remote worker sandbox job', responses: { '201': { description: 'Job queued' } } },
+      },
+      '/api/model-pool/bandit/stats': {
+        get: { summary: 'List Thompson Sampling Bandit model router statistics', responses: { '200': { description: 'Bandit stats' } } },
+      },
+      '/api/model-pool/bandit/select': {
+        post: { summary: 'Select optimal model arm via quality-cost Bandit', responses: { '200': { description: 'Selected arm' } } },
+      },
+      '/api/model-pool/bandit/feedback': {
+        post: { summary: 'Record quality and cost feedback for a model arm', responses: { '201': { description: 'Updated arm stat' } } },
+      },
       '/api/ops/onboarding/demo': {
         post: { summary: 'Initialize zero-API-key onboarding demo sandbox', responses: { '201': { description: 'Demo session created' } } },
       },
       '/api/ops/doctor': {
-        get: { summary: 'Run 9-point Governance Doctor health check', responses: { '200': { description: 'Doctor report' } } },
+        get: { summary: 'Run 10-point Governance Doctor health check', responses: { '200': { description: 'Doctor report' } } },
       },
       '/api/ops/doctor/fix': {
         post: { summary: 'Execute safe idempotent Governance Doctor remediations', responses: { '200': { description: 'Remediation report' } } },
+      },
+      '/api/control-plane/delivery-queue/preflight': {
+        post: { summary: 'Run read-only Merge-Train conflict preflight across branches', responses: { '200': { description: 'Preflight report' } } },
       },
       '/api/control-plane/schedules': {
         get: { summary: 'List autonomous scheduled jobs', responses: { '200': { description: 'Schedules' } } },
@@ -67,8 +99,14 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         get: { summary: 'List scoped API keys with RBAC role and workspace ACL', responses: { '200': { description: 'Keys' } } },
         post: { summary: 'Create scoped API key with role and allowedRepoDirs', responses: { '201': { description: 'Key created' } } },
       },
+      '/api/security/api-keys/{id}/rotate': {
+        post: { summary: 'Zero-downtime dual-active rotation of a scoped API key', responses: { '201': { description: 'Key rotated' } } },
+      },
       '/api/security/audit/verify-chain': {
         get: { summary: 'Verify SHA-256 hash-chained tamper-evident security audit ledger', responses: { '200': { description: 'Chain verification result' } } },
+      },
+      '/api/security/audit/anchor': {
+        post: { summary: 'Create an external audit hash-chain anchor checkpoint', responses: { '201': { description: 'Anchor created' } } },
       },
     },
   };

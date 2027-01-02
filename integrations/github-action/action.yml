@@ -1,0 +1,63 @@
+name: 'AgentBridge PR Gate & Copilot'
+description: 'Forward GitHub PR /agentbridge commands to AgentBridge Hub and post signed status/attestation replies.'
+inputs:
+  hub-url:
+    description: 'AgentBridge Hub base URL'
+    required: true
+  api-key:
+    description: 'Scoped API key (operator/approver)'
+    required: true
+  pr-number:
+    description: 'Pull Request number'
+    required: true
+  author-login:
+    description: 'GitHub commenter login'
+    required: true
+  author-association:
+    description: 'GitHub author_association (OWNER/MEMBER/COLLABORATOR)'
+    required: false
+    default: 'MEMBER'
+  comment-body:
+    description: 'PR comment body containing /agentbridge command'
+    required: true
+  webhook-secret:
+    description: 'Optional HMAC-SHA256 webhook secret'
+    required: false
+    default: ''
+outputs:
+  summary:
+    description: 'Copilot execution summary'
+    value: ${{ steps.invoke.outputs.summary }}
+runs:
+  using: 'composite'
+  steps:
+    - id: invoke
+      shell: bash
+      env:
+        HUB_URL: ${{ inputs.hub-url }}
+        API_KEY: ${{ inputs.api-key }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        AUTHOR_LOGIN: ${{ inputs.author-login }}
+        AUTHOR_ASSOC: ${{ inputs.author-association }}
+        COMMENT_BODY: ${{ inputs.comment-body }}
+        WEBHOOK_SECRET: ${{ inputs.webhook-secret }}
+      run: |
+        node -e "
+          const crypto = require('node:crypto');
+          const payload = JSON.stringify({
+            prNumber: Number(process.env.PR_NUMBER),
+            authorLogin: process.env.AUTHOR_LOGIN,
+            authorAssociation: process.env.AUTHOR_ASSOC,
+            commentBody: process.env.COMMENT_BODY,
+          });
+          const headers = {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + process.env.API_KEY,
+          };
+          if (process.env.WEBHOOK_SECRET) {
+            headers['x-hub-signature-256'] = 'sha256=' + crypto.createHmac('sha256', process.env.WEBHOOK_SECRET).update(payload).digest('hex');
+          }
+          fetch(process.env.HUB_URL.replace(/\/+$/, '') + '/api/control-plane/pr-copilot/comment', { method: 'POST', headers, body: payload })
+            .then(async (r) => { const j = await r.json(); console.log(JSON.stringify(j)); if (!r.ok) process.exit(1); })
+            .catch((e) => { console.error(e); process.exit(1); });
+        "

@@ -24,7 +24,7 @@ const baseline = fs.existsSync(baselinePath) ? JSON.parse(fs.readFileSync(baseli
 
 const assetsDir = path.resolve('dist', 'public', 'assets');
 if (!fs.existsSync(assetsDir)) {
-  console.error('dist/public/assets missing â€?run npm run build first');
+  console.error('dist/public/assets missing éˆ¥?run npm run build first');
   process.exit(1);
 }
 
@@ -138,7 +138,7 @@ const MODULE_SIZE_LIMITS_KB = {
   'src/server/orchestrator/steering-controller.ts': 10,
   'src/web/components/inspector/TaskDagGraph.tsx': 10,
   'src/server/security/dlp-redactor.ts': 12,
-  'src/server/storage/db-security-audit.ts': 12,
+  'src/server/storage/db-security-audit.ts': 15,
   'src/server/routes/security.ts': 12,
   'src/web/components/settings/SettingsSecurityTab.tsx': 14,
   'src/server/workflows/skill-distiller.ts': 12,
@@ -190,7 +190,20 @@ const MODULE_SIZE_LIMITS_KB = {
   'src/server/routes/openapi.ts': 12,
   'src/web/utils/ide-links.ts': 5,
   'src/server/security/rbac.ts': 14,
-  'src/server/storage/db-audit-chain.ts': 10,
+  'src/server/storage/db-audit-chain.ts': 12,
+  // v4.7 M36-M40 Deterministic Replay, Remote Workers, Bandit Router & Anti-Rot Governance
+  'src/server/storage/db-replay.ts': 10,
+  'src/server/orchestrator/replay-engine.ts': 12,
+  'src/server/routes/replay.ts': 8,
+  'src/web/components/ReplayDiffDrawer.tsx': 10,
+  'src/server/storage/db-workers.ts': 14,
+  'src/server/routes/workers.ts': 10,
+  'src/server/storage/db-bandit.ts': 10,
+  'src/server/providers/bandit-router.ts': 12,
+  'src/server/routes/bandit.ts': 8,
+  'src/web/components/BanditStatsCard.tsx': 8,
+  'src/server/git/merge-train.ts': 10,
+  'src/server/memory/memory-drift-guard.ts': 8,
 };
 const moduleSizesKb = {};
 for (const [relPath, maxKb] of Object.entries(MODULE_SIZE_LIMITS_KB)) {

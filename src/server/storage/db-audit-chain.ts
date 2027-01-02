@@ -23,6 +23,15 @@ export interface AuditChainVerification {
   error: string | null;
 }
 
+export interface AuditAnchorRecord {
+  id: string;
+  seq: number;
+  headHash: string;
+  totalEntries: number;
+  target: string;
+  anchoredAt: string;
+}
+
 const AUDIT_CHAIN_SQL = `
 CREATE TABLE IF NOT EXISTS security_audit_chain (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -36,6 +45,14 @@ CREATE TABLE IF NOT EXISTS security_audit_chain (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_chain_created ON security_audit_chain(created_at DESC);
+CREATE TABLE IF NOT EXISTS security_audit_anchors (
+  id TEXT PRIMARY KEY,
+  seq INTEGER NOT NULL,
+  head_hash TEXT NOT NULL,
+  total_entries INTEGER NOT NULL,
+  target TEXT NOT NULL DEFAULT 'json',
+  anchored_at TEXT NOT NULL
+);
 `;
 
 function canonicalJson(obj: Record<string, unknown>): string {
@@ -174,5 +191,41 @@ export class AuditChainRepo {
       headHash: expectedPrev,
       error: null,
     };
+  }
+
+  createAnchor(target = 'json'): AuditAnchorRecord {
+    const latest = this.db
+      .prepare('SELECT seq, entry_hash FROM security_audit_chain ORDER BY seq DESC LIMIT 1')
+      .get() as { seq?: number; entry_hash?: string } | undefined;
+    const countRow = this.db.prepare('SELECT COUNT(*) AS c FROM security_audit_chain').get() as { c?: number };
+    const anchor: AuditAnchorRecord = {
+      id: uid('anc'),
+      seq: Number(latest?.seq ?? 0),
+      headHash: latest?.entry_hash || 'GENESIS',
+      totalEntries: Number(countRow?.c ?? 0),
+      target: String(target || 'json').slice(0, 40),
+      anchoredAt: nowIso(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO security_audit_anchors (id, seq, head_hash, total_entries, target, anchored_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(anchor.id, anchor.seq, anchor.headHash, anchor.totalEntries, anchor.target, anchor.anchoredAt);
+    return anchor;
+  }
+
+  listAnchors(limit = 20): AuditAnchorRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM security_audit_anchors ORDER BY anchored_at DESC LIMIT ?')
+      .all(Math.max(1, Math.min(100, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      seq: Number(r.seq),
+      headHash: String(r.head_hash),
+      totalEntries: Number(r.total_entries),
+      target: String(r.target ?? 'json'),
+      anchoredAt: String(r.anchored_at),
+    }));
   }
 }

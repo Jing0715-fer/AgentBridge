@@ -66,6 +66,11 @@ export class AuthService {
     this.scopedKeyResolver = fn;
   }
 
+  resolveActor(c: Context): AuthActor {
+    const actor = (c as Context<{ Variables: { authActor?: AuthActor } }>).get('authActor');
+    return actor ?? LOCAL_OWNER_ACTOR;
+  }
+
   constructor(dataDir: string, explicitToken?: string) {
     this.tokenFilePath = path.join(dataDir, '.bridge-token');
     this.cpTokenFilePath = path.join(dataDir, '.control-plane-token');

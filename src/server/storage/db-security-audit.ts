@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_DLP_POLICY, type DlpMode, type DlpPolicy } from '../security/dlp-redactor.js';
 import { mapScopeToDefaultRole, normalizeAllowedRepoDirs, type RbacRole } from '../security/rbac.js';
 import { nowIso, safeJsonParse, sha256, uid } from '../utils/ids.js';
-import { AuditChainRepo, type AuditChainEntry, type AuditChainVerification } from './db-audit-chain.js';
+import { AuditChainRepo, type AuditAnchorRecord, type AuditChainEntry, type AuditChainVerification } from './db-audit-chain.js';
 
 export type ApiKeyScope = 'read_only' | 'ci_eval' | 'operator' | 'admin';
 export const VALID_API_KEY_SCOPES: readonly ApiKeyScope[] = ['read_only', 'ci_eval', 'operator', 'admin'] as const;
@@ -26,6 +26,8 @@ export interface ApiKeyRecord {
   role: RbacRole;
   allowedRepoDirs: string[];
   expiresAt: string | null;
+  graceExpiresAt: string | null;
+  replacedByKeyId: string | null;
   revokedAt: string | null;
   lastUsedAt: string | null;
   useCount: number;
@@ -86,6 +88,8 @@ function mapKeyRow(r: Record<string, unknown>): ApiKeyRecord {
     role,
     allowedRepoDirs: safeJsonParse<string[]>(String(r.allowed_repo_dirs_json || '[]'), []),
     expiresAt: r.expires_at ? String(r.expires_at) : null,
+    graceExpiresAt: r.grace_expires_at ? String(r.grace_expires_at) : null,
+    replacedByKeyId: r.replaced_by_key_id ? String(r.replaced_by_key_id) : null,
     revokedAt: r.revoked_at ? String(r.revoked_at) : null,
     lastUsedAt: r.last_used_at ? String(r.last_used_at) : null,
     useCount: Number(r.use_count ?? 0),
@@ -101,6 +105,8 @@ export class SecurityAuditRepo {
     const cols = (this.db.prepare('PRAGMA table_info(api_keys)').all() as Array<{ name: string }>).map((c) => c.name);
     if (!cols.includes('role')) this.db.exec("ALTER TABLE api_keys ADD COLUMN role TEXT NOT NULL DEFAULT ''");
     if (!cols.includes('allowed_repo_dirs_json')) this.db.exec("ALTER TABLE api_keys ADD COLUMN allowed_repo_dirs_json TEXT NOT NULL DEFAULT '[]'");
+    if (!cols.includes('grace_expires_at')) this.db.exec('ALTER TABLE api_keys ADD COLUMN grace_expires_at TEXT');
+    if (!cols.includes('replaced_by_key_id')) this.db.exec('ALTER TABLE api_keys ADD COLUMN replaced_by_key_id TEXT');
     this.auditChain = new AuditChainRepo(this.db);
   }
 
@@ -114,6 +120,14 @@ export class SecurityAuditRepo {
 
   verifyAuditChain(): AuditChainVerification {
     return this.auditChain.verifyChain();
+  }
+
+  createAuditAnchor(target = 'json'): AuditAnchorRecord {
+    return this.auditChain.createAnchor(target);
+  }
+
+  listAuditAnchors(limit = 20): AuditAnchorRecord[] {
+    return this.auditChain.listAnchors(limit);
   }
 
   getDlpPolicy(): DlpPolicy {
@@ -272,12 +286,41 @@ export class SecurityAuditRepo {
     if (!row) return null;
     const rec = mapKeyRow(row);
     if (rec.revokedAt) return null;
-    if (rec.expiresAt && new Date(rec.expiresAt).getTime() <= Date.now()) return null;
+    const nowMs = Date.now();
+    if (rec.expiresAt && new Date(rec.expiresAt).getTime() <= nowMs) return null;
+    if (rec.graceExpiresAt && new Date(rec.graceExpiresAt).getTime() <= nowMs) return null;
 
     this.db
       .prepare('UPDATE api_keys SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?')
       .run(nowIso(), rec.id);
     return rec;
+  }
+
+  /** Zero-downtime dual-active rotation: creates successor key and sets grace window on old key. */
+  rotateApiKey(id: string, graceHours = 24): { oldKey: ApiKeyRecord; newKey: ApiKeyRecord; plainKey: string } | null {
+    const cur = this.getApiKey(id);
+    if (!cur || cur.revokedAt) return null;
+    const created = this.createApiKey({
+      name: cur.name,
+      scope: cur.scope,
+      role: cur.role,
+      allowedRepoDirs: cur.allowedRepoDirs,
+      ttlHours: null,
+    });
+    const graceMs = Math.max(0, Number(graceHours)) * 3600_000;
+    const graceExpiresAt = new Date(Date.now() + graceMs).toISOString();
+    this.db
+      .prepare('UPDATE api_keys SET grace_expires_at = ?, replaced_by_key_id = ? WHERE id = ?')
+      .run(graceExpiresAt, created.record.id, cur.id);
+    return { oldKey: this.getApiKey(cur.id)!, newKey: created.record, plainKey: created.plainKey };
+  }
+
+  purgeExpiredGraceKeys(now = new Date()): number {
+    const iso = now.toISOString();
+    const res = this.db
+      .prepare('UPDATE api_keys SET revoked_at = ? WHERE revoked_at IS NULL AND grace_expires_at IS NOT NULL AND grace_expires_at <= ?')
+      .run(iso, iso);
+    return Number(res.changes || 0);
   }
 
   revokeApiKey(id: string): ApiKeyRecord | null {
@@ -293,9 +336,10 @@ export class SecurityAuditRepo {
   }
 
   countExpiredUnrevokedKeys(now = new Date()): number {
+    const iso = now.toISOString();
     const row = this.db
-      .prepare('SELECT COUNT(*) AS c FROM api_keys WHERE revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?')
-      .get(now.toISOString()) as { c?: number } | undefined;
+      .prepare('SELECT COUNT(*) AS c FROM api_keys WHERE revoked_at IS NULL AND ((expires_at IS NOT NULL AND expires_at <= ?) OR (grace_expires_at IS NOT NULL AND grace_expires_at <= ?))')
+      .get(iso, iso) as { c?: number } | undefined;
     return Number(row?.c ?? 0);
   }
 }

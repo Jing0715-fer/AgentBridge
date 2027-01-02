@@ -1,6 +1,6 @@
 {
   "name": "agent-bridge-hub",
-  "version": "4.6.0",
+  "version": "4.7.0",
   "description": "Modern full-stack TypeScript multi-agent collaboration workbench & MCP hub bridging Gemini, Codex, WorkBuddy, Claude Code, and OpenAI-compatible agents safely.",
   "type": "module",
   "main": "server.js",
@@ -16,6 +16,8 @@
     "start": "node dist/server/index.js",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "lint": "eslint src tests",
+    "generate:sdk": "node --import tsx scripts/generate-sdk.mjs",
+    "check:sdk": "node --import tsx scripts/generate-sdk.mjs --check",
     "test": "node --import tsx --test tests/*.test.ts",
     "test:e2e": "node --import tsx --test tests/e2e/*.test.ts",
     "test:e2e:browser": "python scripts/browser-smoke.py",

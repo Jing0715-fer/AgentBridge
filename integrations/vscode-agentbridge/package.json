@@ -1,0 +1,44 @@
+{
+  "name": "agentbridge-vscode",
+  "displayName": "AgentBridge Approvals & Copilot",
+  "description": "Review AgentBridge write proposals in native VS Code diff and approve/reject without leaving your IDE.",
+  "version": "4.7.0",
+  "publisher": "agentbridge",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": ["onView:agentbridgeApprovals"],
+  "main": "./src/extension.ts",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "agentbridge",
+          "title": "AgentBridge",
+          "icon": "$(shield)"
+        }
+      ]
+    },
+    "views": {
+      "agentbridge": [
+        {
+          "id": "agentbridgeApprovals",
+          "name": "Pending Approvals"
+        }
+      ]
+    },
+    "commands": [
+      { "command": "agentbridge.refresh", "title": "AgentBridge: Refresh Approvals" },
+      { "command": "agentbridge.approveWrite", "title": "AgentBridge: Approve Write Proposal" },
+      { "command": "agentbridge.rejectWrite", "title": "AgentBridge: Reject Write Proposal" }
+    ],
+    "configuration": {
+      "title": "AgentBridge",
+      "properties": {
+        "agentbridge.hubUrl": { "type": "string", "default": "http://127.0.0.1:3880" },
+        "agentbridge.apiKey": { "type": "string", "default": "" }
+      }
+    }
+  }
+}

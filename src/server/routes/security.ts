@@ -121,7 +121,30 @@ export function createSecurityRoutes(ctx: AppContext): Hono {
     return c.json({ ok: true, id: c.req.param('id') });
   });
 
-  // M35: Tamper-Evident Hash-Chained Audit Ledger endpoints
+  app.post('/api/security/api-keys/:id/rotate', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { graceHours?: number };
+    const graceHours = typeof body.graceHours === 'number' && Number.isFinite(body.graceHours) ? body.graceHours : 24;
+    const rotated = ctx.store.security.rotateApiKey(c.req.param('id'), graceHours);
+    if (!rotated) return c.json({ error: 'API Key 不存在或已吊销' }, 404);
+    ctx.store.security.recordAuditEntry({
+      actorId: ctx.auth.resolveActor(c).actorId,
+      eventType: 'api_key.rotated',
+      targetId: rotated.oldKey.id,
+      detail: { newKeyId: rotated.newKey.id, graceExpiresAt: rotated.oldKey.graceExpiresAt },
+    });
+    ctx.sse.broadcast('api_keys_updated', { action: 'rotated', id: rotated.newKey.id });
+    return c.json(
+      {
+        ok: true,
+        oldKey: rotated.oldKey,
+        newKey: rotated.newKey,
+        plainKey: rotated.plainKey,
+      },
+      201
+    );
+  });
+
+  // M35 & M40: Tamper-Evident Hash-Chained Audit Ledger & External Anchor endpoints
   app.get('/api/security/audit/entries', (c) => {
     const limit = Number(c.req.query('limit') || 50);
     const entries = ctx.store.security.listAuditEntries(limit);
@@ -131,6 +154,23 @@ export function createSecurityRoutes(ctx: AppContext): Hono {
   app.get('/api/security/audit/verify-chain', (c) => {
     const verification = ctx.store.security.verifyAuditChain();
     return c.json(verification, verification.ok ? 200 : 422);
+  });
+
+  app.post('/api/security/audit/anchor', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { target?: string };
+    const anchor = ctx.store.security.createAuditAnchor(body.target || 'json');
+    ctx.store.security.recordAuditEntry({
+      actorId: ctx.auth.resolveActor(c).actorId,
+      eventType: 'audit.anchored',
+      targetId: anchor.id,
+      detail: { seq: anchor.seq, headHash: anchor.headHash, target: anchor.target },
+    });
+    return c.json({ ok: true, anchor }, 201);
+  });
+
+  app.get('/api/security/audit/anchors', (c) => {
+    const limit = Number(c.req.query('limit') || 20);
+    return c.json({ ok: true, anchors: ctx.store.security.listAuditAnchors(limit) });
   });
 
   return app;

@@ -1,0 +1,9 @@
+{
+  "name": "@agentbridge/sdk",
+  "version": "4.7.0",
+  "description": "Zero-dependency typed TypeScript client generated from AgentBridge OpenAPI 3.1 contract",
+  "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "private": true
+}
