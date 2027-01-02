@@ -1,12 +1,12 @@
-# AgentBridge v4.5.0 Production Multi-Stage Dockerfile (Node 22 LTS, non-root)
+# AgentBridge v4.7.0 Production Multi-Stage Dockerfile (Node 22 LTS, non-root)
 FROM node:22-slim AS builder
 
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
-COPY tsconfig.json tsconfig.server.json tsconfig.web.json vite.config.ts ./
+COPY tsconfig.base.json tsconfig.server.json tsconfig.web.json vite.config.ts ./
 COPY src ./src
-COPY bridge-cli.mjs mcp-server.mjs server.js ./
+COPY bridge-cli.mjs bridge-worker.mjs mcp-server.mjs server.js ./
 RUN npm run build && npm prune --omit=dev
 
 FROM node:22-slim AS runner
@@ -22,6 +22,7 @@ COPY --from=builder --chown=agentbridge:agentbridge /app/package.json ./package.
 COPY --from=builder --chown=agentbridge:agentbridge /app/node_modules ./node_modules
 COPY --from=builder --chown=agentbridge:agentbridge /app/dist ./dist
 COPY --from=builder --chown=agentbridge:agentbridge /app/bridge-cli.mjs ./bridge-cli.mjs
+COPY --from=builder --chown=agentbridge:agentbridge /app/bridge-worker.mjs ./bridge-worker.mjs
 COPY --from=builder --chown=agentbridge:agentbridge /app/mcp-server.mjs ./mcp-server.mjs
 COPY --from=builder --chown=agentbridge:agentbridge /app/server.js ./server.js
 
